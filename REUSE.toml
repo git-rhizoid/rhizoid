@@ -15,6 +15,7 @@ path = [
   "packaging/**",
   ".github/**",
   ".cargo/**",
+  ".claude/**",
   ".envrc",
   ".gitignore",
   "AGENTS.md",
