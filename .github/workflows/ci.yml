@@ -42,10 +42,12 @@ jobs:
         run: cargo test --workspace --all-features
 
       # rhizoid follow stands in for ideal-knowledge-base's bin/follow.sh: compared byte for byte with it on every
-      # change, and idealkb's own bin/test-follow.sh run with rhizoid standing in (tests/follow_agrees.rs)
+      # change, and idealkb's own bin/test-follow.sh run with rhizoid standing in (tests/follow_agrees.rs). Against
+      # an idealkb release, not main: the clone line is a pin, moved by rhizoid-bump as a [[tool]] edge (decision
+      # 2026-12-03-ci-pins-idealkb) - a new idealkb release arrives as its own bump pull request, gated here.
       - name: Follow agrees with idealkb's follow.sh
         run: |
-          git clone -q --depth 1 https://github.com/grenudi/ideal-knowledge-base "$RUNNER_TEMP/idealkb"
+          git clone -q --depth 1 --branch v0.32.0 https://github.com/grenudi/ideal-knowledge-base "$RUNNER_TEMP/idealkb"
           RHIZOID_IDEALKB="$RUNNER_TEMP/idealkb" cargo test -p rhizoid-cli --test follow_agrees
 
       - name: Docs (warnings are errors)
