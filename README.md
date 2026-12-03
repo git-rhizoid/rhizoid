@@ -378,7 +378,9 @@ rhizoid follow --source DIR BASE VERSION
 
 Lays release `vVERSION` of a source (a clone at `--source`) into a base, exactly as ideal-knowledge-base's
 `bin/follow.sh` does - the same lines printed, the same files written, the same exit (0; 3 when the base had changed
-a generic file, the diff the signal to send it upstream; 2 when it could not run): the files the source's `generic`
+a generic file, the diff the signal to send it upstream; 2 when it could not run). BASE is a repository root: its pin
+file is there, and its files are laid in the base folder its root `tad.toml` names (`base = "knowledge-base"`; the
+root when it names none; a folder outside the repository or not there refused, as `bin/base-dir.sh` says): the files the source's `generic`
 list names, as that release has them (`#! from = DIR/` serves them from a folder, laid at the base's root); the part
 of a file between its `MARKER:begin` and `MARKER:end` lines (`#! marker =`, default `idealkb`); the files the pin
 names as `own` left as they are, with `diff -u` of what the release changed in them; the pin file (`#! pin =`, default

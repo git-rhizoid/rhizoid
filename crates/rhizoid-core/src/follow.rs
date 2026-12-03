@@ -29,12 +29,13 @@ fn refused(said: String, complaint: impl Into<String>, code: i32) -> Followed {
     Followed { said, complained: complaint.into() + "\n", code }
 }
 
-/// Lay release `version` of the source clone `git` (whose folder is `source`) into `base`.
+/// Lay release `version` of the source clone `git` (whose folder is `source`) into the base of the repository
+/// `root`: its pin file at the root, its files in the folder the root's tad.toml names (`base_folder`).
 pub fn follow(
     git: &impl GitPort,
     cmd: &impl CommandPort,
     source: &Path,
-    base: &Path,
+    root: &Path,
     version: &str,
 ) -> Result<Followed, PortError> {
     let tag = format!("v{version}");
@@ -66,7 +67,12 @@ pub fn follow(
         return Ok(refused(String::new(), format!("follow: the marker {mark:?} is a regular expression to the shell; rhizoid takes a plain word"), 2));
     }
     let from = header("from").unwrap_or_default();
-    let pin = base.join(&pin_name);
+    let pin = root.join(pin_name);
+    let base = match base_folder(root) {
+        Ok(dir) => dir,
+        Err(complaint) => return Ok(refused(String::new(), complaint, 2)),
+    };
+    let base = base.as_path();
     let pin_text = std::fs::read(&pin).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
     let old = pin_text
         .as_deref()
@@ -195,6 +201,31 @@ pub fn follow(
     let before = if old.is_empty() { "not followed before" } else { old.as_str() };
     said.push_str(&format!("{who} {version}: {before} -> {version}\n"));
     Ok(Followed { said, complained, code: if drift { 3 } else { 0 } })
+}
+
+/// Where the base of the repository `root` is, as ideal-knowledge-base's `bin/base-dir.sh` finds it: the folder the
+/// root's tad.toml names on its first `base = "FOLDER"` line (sed `s/^base = "\(.*\)"$/\1/p | head -1`), the root
+/// itself when it names none; `.` and a trailing `/` worked out as `cd FOLDER && pwd` does. A folder that is absolute,
+/// holds `..` anywhere, or is not there is refused with base-dir.sh's words. The name is read as bytes, as sed reads
+/// it: a folder whose name is not UTF-8 is still found.
+fn base_folder(root: &Path) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::ffi::OsStrExt;
+    let text = std::fs::read(root.join("tad.toml")).unwrap_or_default();
+    let named: &[u8] = lines(&text)
+        .find_map(|l| l.strip_prefix(b"base = \"")?.strip_suffix(b"\""))
+        .unwrap_or_default();
+    let shown = String::from_utf8_lossy(named);
+    if named.starts_with(b"/") || named.windows(2).any(|w| w == b"..") {
+        return Err(format!("base-dir: base = \"{shown}\" must be a folder inside the repository"));
+    }
+    if named.is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    let dir = root.join(std::ffi::OsStr::from_bytes(named));
+    if !dir.is_dir() {
+        return Err(format!("base-dir: the base folder {}/{shown} does not exist", root.display()));
+    }
+    Ok(dir.components().filter(|c| *c != std::path::Component::CurDir).collect())
 }
 
 /// `owner/repo` from a remote URL, as the shell's sed reads it (`s/\.git$//; s|.*[:/]\([^:/]*/[^:/]*\)$|\1|`): the
