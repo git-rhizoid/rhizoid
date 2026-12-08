@@ -302,7 +302,9 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
     let rev: &str = &graph.rev;
     let latest = |source: &RepoName, prefix: &str| -> Result<String, RepoError> {
         crate::text::latest_release(&repos.tags(source)?, prefix).ok_or_else(|| {
-            RepoError::Failed(format!("{source} has no release tagged {prefix}N.N.N"))
+            RepoError::Failed(format!(
+                "{source} has no release tagged {prefix}N.N.N or {prefix}YYYY-MM-DD"
+            ))
         })
     };
     let mut pins = Vec::new();

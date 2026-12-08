@@ -191,8 +191,11 @@ impl Cx<'_> {
     }
 
     fn latest(&self, repo: &RepoName, prefix: &str) -> Result<String, RepoError> {
-        latest_release(&self.repos.tags(repo)?, prefix)
-            .ok_or_else(|| RepoError::Failed(format!("{repo} has no release tagged {prefix}N.N.N")))
+        latest_release(&self.repos.tags(repo)?, prefix).ok_or_else(|| {
+            RepoError::Failed(format!(
+                "{repo} has no release tagged {prefix}N.N.N or {prefix}YYYY-MM-DD"
+            ))
+        })
     }
 
     fn slice(
