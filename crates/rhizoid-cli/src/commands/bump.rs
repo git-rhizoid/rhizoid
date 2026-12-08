@@ -49,6 +49,10 @@ struct Row {
     /// Earlier pull requests could not be read or closed: why.
     #[serde(skip_serializing_if = "Option::is_none")]
     replace_error: Option<String>,
+    /// Refused because a checkout of the follower builds against a worktree of the source: a standing reason
+    /// status reports as drift (patched-to-worktree).
+    #[serde(skip)]
+    held: bool,
 }
 
 /// Print every pin; whether all is as asked.
@@ -83,12 +87,30 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
             error: None,
             replaced: Vec::new(),
             replace_error: None,
+            held: false,
             pin,
         };
         // a pin another job moves is listed, never moved here: each pin has one mover
         if ask.now && !row.pin.current() && row.pin.moved_by_bump() {
-            // one pin's failure is its own: the others are still bumped, and every one is reported
-            match bump_unless_copied(ask, &graph, &row.pin) {
+            // a follower built against a worktree of the source moves nothing until the override is out; one pin's
+            // failure is its own: the others are still bumped, and every one is reported
+            let outcome = match row.pin.tool {
+                Some(t) => {
+                    let source = &graph.tools[t].source;
+                    rhizoid_core::local_patch::override_of(&repos, &row.pin.follower, source)
+                        .map_err(|e| e.to_string())
+                        .map(|o| o.map(|o| o.describe(source)))
+                }
+                None => Ok(None),
+            }
+            .and_then(|built_against| match built_against {
+                Some(how) => {
+                    row.held = true;
+                    Ok(Bumped::Refused { why: format!("built against a worktree: {how}") })
+                }
+                None => bump_unless_copied(ask, &graph, &row.pin),
+            });
+            match outcome {
                 Ok(outcome) => {
                     row.state = match &outcome {
                         Bumped::Bumped { .. } => "bumped",
@@ -135,9 +157,9 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
                     }
                     _ => false,
                 },
-                // refused for a standing reason status reports as drift (pin-copies): status and patrol carry it, and a
+                // refused for a standing reason status reports as drift (pin-copies, patched-to-worktree): status and patrol carry it, and a
                 // run that failed at nothing is no failure - an hourly unit stays green for a known finding
-                "refused" => ask.now && !r.pin.copies.is_empty(),
+                "refused" => ask.now && (!r.pin.copies.is_empty() || r.held),
                 _ => false,
             }
     }))

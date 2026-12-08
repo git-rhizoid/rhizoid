@@ -12,6 +12,8 @@
 //!   rhizoid send-back BRANCH --onto REF --out DIR [--config FILE] [--tested SHA] [--fork ID] [--repo DIR] [--json]
 //!   rhizoid bump [now] [--graph FILE] [--root DIR] [--only REPO] [--fetch] [--push] [--pr] [--land] [--json]   every pin in one place; now bumps
 //!   rhizoid follow --source DIR BASE VERSION    lay a release of a source into a base, as idealkb's follow.sh does
+//!   rhizoid use-worktree MODULE DIR [--repo DIR] [--graph FILE]   build a consumer against a cutting's worktree: a local Cargo [patch], never committed
+//!   rhizoid use-tag MODULE [--repo DIR]   take that override out: the consumer builds against its pinned tag again
 //!   rhizoid completions SHELL | man | --version | --help
 //! ```
 
@@ -32,6 +34,10 @@ pub enum Command {
     SendBack,
     Bump,
     Follow,
+    #[serde(rename = "use-worktree")]
+    UseWorktree,
+    #[serde(rename = "use-tag")]
+    UseTag,
     Completions,
     Man,
 }
@@ -49,12 +55,21 @@ impl Command {
         "send-back",
         "bump",
         "follow",
+        "use-worktree",
+        "use-tag",
         "completions",
         "man",
     ];
     /// The commands that take one module or repository as their first argument.
-    pub const TARGETED: &'static [Command] =
-        &[Command::Add, Command::Import, Command::Update, Command::Refresh, Command::Remove];
+    pub const TARGETED: &'static [Command] = &[
+        Command::Add,
+        Command::Import,
+        Command::Update,
+        Command::Refresh,
+        Command::Remove,
+        Command::UseWorktree,
+        Command::UseTag,
+    ];
 }
 
 impl FromRaw for Command {
@@ -71,6 +86,8 @@ impl FromRaw for Command {
             "send-back" => Command::SendBack,
             "bump" => Command::Bump,
             "follow" => Command::Follow,
+            "use-worktree" => Command::UseWorktree,
+            "use-tag" => Command::UseTag,
             "completions" => Command::Completions,
             "man" => Command::Man,
             _ => return None,
@@ -93,7 +110,7 @@ contract! {
         ty: Type::String,
         subcommands: Command::TARGETED,
         arg: Some(Arg { value_name: "NAME", ..Arg::positional(0) }),
-        summary: "The upstream (add), the fork (import) or the module (update, refresh, remove) the command is about.",
+        summary: "The upstream (add), the fork (import) or the module (update, refresh, remove; the cutting a consumer builds against for use-worktree and use-tag) the command is about.",
         ..Input::EMPTY
     };
 
@@ -139,7 +156,7 @@ contract! {
     GRAPH: String, Command = Input {
         key: "graph",
         ty: Type::String,
-        subcommands: &[Command::Status, Command::Check, Command::Assemble, Command::Bump, Command::Add, Command::Import, Command::Update, Command::Refresh, Command::Remove],
+        subcommands: &[Command::Status, Command::Check, Command::Assemble, Command::Bump, Command::Add, Command::Import, Command::Update, Command::Refresh, Command::Remove, Command::UseWorktree, Command::UseTag],
         env: Some(Env::new("RHIZOID_GRAPH")),
         arg: Some(Arg { value_name: "FILE", ..Arg::long("graph") }),
         summary: "The graph file: the edges to read (rhizoid.graph.toml here when none is given).",
@@ -206,10 +223,19 @@ contract! {
     REPO: String, Command = Input {
         key: "repo",
         ty: Type::String,
-        subcommands: &[Command::Assemble, Command::SendBack],
+        subcommands: &[Command::Assemble, Command::SendBack, Command::UseWorktree, Command::UseTag],
         env: Some(Env::new("RHIZOID_REPO")),
         arg: Some(Arg { value_name: "DIR", ..Arg::long("repo") }),
-        summary: "The clone the branches are in (the current folder when none is given).",
+        summary: "The checkout to work in: assemble's and send-back's branches are in it; use-worktree and use-tag write its .cargo/config.toml (the current folder when none is given).",
+        ..Input::EMPTY
+    };
+
+    AGAINST: String, Command = Input {
+        key: "against",
+        ty: Type::String,
+        subcommands: &[Command::UseWorktree],
+        arg: Some(Arg { value_name: "DIR", ..Arg::positional(1) }),
+        summary: "The worktree of the cutting to build against: each package the consumer takes from it by git is patched to its folder there.",
         ..Input::EMPTY
     };
 

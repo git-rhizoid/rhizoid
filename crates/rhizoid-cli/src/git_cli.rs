@@ -403,7 +403,7 @@ impl GitCli {
 }
 
 /// git in `dir`, which must succeed; its stdout, or what git said.
-fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)

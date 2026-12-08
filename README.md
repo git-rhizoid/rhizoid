@@ -33,8 +33,9 @@ rhizoid status [--graph FILE] [--root DIR] [--fetch] [--json]
 
 One read-only report over the edges a graph file names (`examples/linux-phone-oco.graph.toml` is one): which
 repositories follow which source, and what a source's tags look like. Each follower's own pin files, read at
-`origin/main` of its clone under `--root` (`~/Projects`), say the rest. Every check is `current`, `behind` or
-`moved-by-hand`, and how; it ends 0 when nothing is drift, 1 when something is, 2 when a clone or remote could not be
+`origin/main` of its clone under `--root` (`~/Projects`), say the rest. Every check is `current`, `behind`,
+`moved-by-hand` or `patched-to-worktree` (a tool pin whose follower builds against a worktree: see use-worktree), and
+how; it ends 0 when nothing is drift, 1 when something is, 2 when a clone or remote could not be
 read. `tests/agree-with-graph-drift.sh` runs it against the shell it replaces, `graph-drift.sh` of
 `linux-phone-oco/docs`, on the real graph and compares them edge by edge.
 
@@ -370,6 +371,30 @@ a known finding. It ends 1 when this run failed at something: a gate that said n
 a land, push or pull request that failed, a git or read error for one pin. 2 is "could not run". What installs a bumped pin on a machine (`lpoco-host follow` for
 `lab.toml`'s `lpoco`) is the follower's, not rhizoid's.
 
+## rhizoid use-worktree, rhizoid use-tag
+
+```
+rhizoid use-worktree MODULE DIR [--repo DIR] [--graph FILE]
+rhizoid use-tag MODULE [--repo DIR]
+```
+
+A consumer that pins a cutting by a Cargo git tag (a `[[tool]]` edge whose source is MODULE) builds against a
+worktree DIR of that cutting before any cut tag holds the change. `use-worktree` reads which packages the consumer
+takes from MODULE by git (the edges' pin files in the checkout `--repo`, the current folder by default), finds each
+package's folder in DIR with `cargo metadata --no-deps`, and writes one marked part to the checkout's own
+`.cargo/config.toml` - `[patch."URL"]`, each package `{ path = ... }` (Cargo reads `[patch]` from its config since
+1.56). The file is kept out of the checkout's commits: ignored already, or named in the clone's `info/exclude`; a
+checkout that tracks its `.cargo/config.toml` is refused. It prints `config=`, `patch.N=URL PACKAGE -> FOLDER` and
+`kept-out=`. `use-tag` takes out only the part rhizoid wrote (the file goes when nothing else was in it), and the
+consumer builds against its pinned tag again.
+
+While a checkout of a follower (its clone or any of the clone's worktrees) patches a source, `status` says
+`patched-to-worktree` on that tool pin - drift, never current - and `bump now` moves none of its pins on that source
+(`pin.N.state=refused`, a standing reason, as `pin-copies` is). A build against the patch rewrites `Cargo.lock`
+too; that is why nothing lands while the override is in place. The loop: `use-worktree`, build and change in the
+worktree, cut (`rhizoid update MODULE now` tags the patch branch RELEASE-cut.N), `use-tag`, then `bump now` moves the
+Cargo tag to the new cut.
+
 ## rhizoid follow
 
 ```
@@ -450,7 +475,10 @@ in, or new patch commits on the same release (N+1). An update that changes nothi
 fork also carries (that would drop the patches). **Read the order as rhizoid does, not as semver**: cuts are ordered
 by release, then N, so `v0.43.0-cut.1` is newer than `v0.43.0` and `v0.42.9-cut.7`, and `v0.44.0-cut.1` newer than
 `v0.43.0-cut.9` - while semver would read `v0.43.0-cut.1` as a pre-release, older than `v0.43.0`. Cargo resolves a git
-`tag` exactly as written, so the pin means the cut it names.
+`tag` exactly as written, so the pin means the cut it names. A release is whole numbers with one separator through
+it: dots, or dashes for a release named by its date. A source that tags its releases `2026-12-07` with no prefix is a
+cutting with `cut_tags = ""`; its cut is `2026-12-07-cut.1`, ordered as the numbers 2026, 12, 7, and its consumers'
+`[[tool]]` says `tag_prefix = ""`. A mix (`1.1-rc1`) is no release.
 
 GitHub is asked only through gh, signed in as the person (rhizoid keeps no token). The fork's clone is where the graph
 says (`[clones]`, else `ROOT/owner/repo`); branch mode needs it, integration mode does not. In the clone, the fork is

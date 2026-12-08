@@ -623,10 +623,24 @@ impl Cx<'_> {
                 ))
             });
         }
-        out.push(match pinned {
-            Some(p) if p == latest => edge(Check::ToolPin).current(format!("{} {p}", t.name)),
-            Some(p) => edge(Check::ToolPin).behind(format!("pins {} {p}, latest {latest}", t.name)),
-            None => edge(Check::ToolPin)
+        let local = crate::local_patch::override_of(self.repos, follower, &t.source)?;
+        out.push(match (pinned, local) {
+            (pinned, Some(o)) => edge(Check::ToolPin).is(
+                Verdict::PatchedToWorktree,
+                format!(
+                    "pins {} {}, built against a worktree: {}",
+                    t.name,
+                    pinned.as_deref().unwrap_or("nothing"),
+                    o.describe(&t.source)
+                ),
+            ),
+            (Some(p), None) if p == latest => {
+                edge(Check::ToolPin).current(format!("{} {p}", t.name))
+            }
+            (Some(p), None) => {
+                edge(Check::ToolPin).behind(format!("pins {} {p}, latest {latest}", t.name))
+            }
+            (None, None) => edge(Check::ToolPin)
                 .behind(format!("{} names no {} version; latest {latest}", t.pin, t.name)),
         });
         out.extend(one_place);
