@@ -15,6 +15,9 @@ pub enum Verdict {
     MovedByHand,
     /// What was read cannot say yet; never drift.
     NotKnownYet,
+    /// A checkout of the follower builds against a local folder of the source in place of its pin (a Cargo
+    /// `[patch]` in its own config): never current, and nothing moves its pin until the override is taken out.
+    PatchedToWorktree,
 }
 
 impl Verdict {
@@ -25,6 +28,7 @@ impl Verdict {
             Verdict::Behind => "behind",
             Verdict::MovedByHand => "moved-by-hand",
             Verdict::NotKnownYet => "not-known-yet",
+            Verdict::PatchedToWorktree => "patched-to-worktree",
         }
     }
 }
@@ -122,7 +126,7 @@ impl Finding {
     pub fn is_drift(&self) -> bool {
         match self.verdict {
             Verdict::Current | Verdict::NotKnownYet => false,
-            Verdict::Behind => true,
+            Verdict::Behind | Verdict::PatchedToWorktree => true,
             Verdict::MovedByHand => self.carried_by.is_none(),
         }
     }
@@ -154,12 +158,16 @@ pub fn drift_count(findings: &[Finding]) -> usize {
 /// One line for the end of a report: how many findings, and how they stand.
 pub fn summary(findings: &[Finding]) -> String {
     let n = |v: Verdict| findings.iter().filter(|f| f.verdict == v).count();
+    let patched = match n(Verdict::PatchedToWorktree) {
+        0 => String::new(),
+        k => format!(", {k} patched to a worktree"),
+    };
     let unknown = match n(Verdict::NotKnownYet) {
         0 => String::new(),
         k => format!(", {k} not known yet"),
     };
     format!(
-        "{} checks: {} current, {} behind, {} moved by hand{unknown} ({} drift)",
+        "{} checks: {} current, {} behind, {} moved by hand{patched}{unknown} ({} drift)",
         findings.len(),
         n(Verdict::Current),
         n(Verdict::Behind),

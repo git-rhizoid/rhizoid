@@ -101,6 +101,8 @@ enum Request {
     SendBack(commands::send_back::Ask),
     Bump(commands::bump::Ask),
     Follow(commands::follow::Ask),
+    UseWorktree(commands::use_worktree::Ask),
+    UseTag(commands::use_worktree::Ask),
     Completions(Shell),
     Man,
 }
@@ -294,6 +296,27 @@ fn request(r: &Resolution) -> Result<Request, String> {
                 shell.ok_or("completions needs a shell: bash, zsh, fish or nushell")?,
             )
         }
+        Command::UseWorktree | Command::UseTag => {
+            let ask = commands::use_worktree::Ask {
+                module: target
+                    .filter(|s| !s.is_empty())
+                    .ok_or("which cutting: MODULE (owner/repo)")?,
+                worktree: Contract::AGAINST.get_from(r).filter(|s| !s.is_empty()).map(Into::into),
+                repo: match Contract::REPO.get_from(r).filter(|s| !s.is_empty()) {
+                    Some(d) => d.into(),
+                    None => current_dir()?,
+                },
+                graph: match Contract::GRAPH.get_from(r) {
+                    Some(g) => g.into(),
+                    None => current_dir()?.join(commands::status::GRAPH_FILE),
+                },
+            };
+            if command == Command::UseWorktree {
+                Request::UseWorktree(ask)
+            } else {
+                Request::UseTag(ask)
+            }
+        }
         Command::Man => Request::Man,
     })
 }
@@ -379,6 +402,20 @@ fn main() -> ExitCode {
         Ok(Request::Completions(sh)) => {
             emit(generate::completions(sh, &program(), &Contract::records()))
         }
+        Ok(Request::UseWorktree(ask)) => match commands::use_worktree::use_worktree(&ask) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rhizoid: {e}");
+                ExitCode::from(2)
+            }
+        },
+        Ok(Request::UseTag(ask)) => match commands::use_worktree::use_tag(&ask) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rhizoid: {e}");
+                ExitCode::from(2)
+            }
+        },
         Ok(Request::Man) => emit(generate::man_page(&program(), &Contract::records())),
     }
 }

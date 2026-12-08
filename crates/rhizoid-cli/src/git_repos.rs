@@ -17,6 +17,8 @@ pub struct GitRepos<'a> {
     fetch: bool,
     fetched: RefCell<BTreeSet<RepoName>>,
     moved: RefCell<Vec<Finding>>,
+    /// Each follower's checkouts' Cargo configs, read once a run: status asks per tool edge.
+    configs: RefCell<std::collections::BTreeMap<RepoName, Vec<(String, String)>>>,
 }
 
 impl<'a> GitRepos<'a> {
@@ -27,6 +29,7 @@ impl<'a> GitRepos<'a> {
             fetch,
             fetched: RefCell::default(),
             moved: RefCell::default(),
+            configs: RefCell::default(),
         }
     }
 
@@ -172,6 +175,25 @@ impl Repos for GitRepos<'_> {
                 failure(&["show", &format!("{rev}:{path}")], &out)
             )))
         }
+    }
+
+    fn local_configs(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {
+        if let Some(read) = self.configs.borrow().get(repo) {
+            return Ok(read.clone());
+        }
+        let dir = self.clone_dir(repo)?;
+        let checkouts = crate::git_cli::worktrees(&dir)
+            .map_err(|e| RepoError::Failed(format!("{repo}: {e}")))?;
+        let mut out = Vec::new();
+        for w in checkouts {
+            let file = Path::new(&w.path).join(rhizoid_core::local_patch::CONFIG);
+            // a config that is not a readable file is none: Cargo builds nothing against it either
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                out.push((w.path, text));
+            }
+        }
+        self.configs.borrow_mut().insert(repo.clone(), out.clone());
+        Ok(out)
     }
 
     fn tags(&self, repo: &RepoName) -> Result<Vec<String>, RepoError> {

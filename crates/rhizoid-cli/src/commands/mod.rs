@@ -8,3 +8,4 @@ pub mod cutting;
 pub mod follow;
 pub mod send_back;
 pub mod status;
+pub mod use_worktree;

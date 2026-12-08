@@ -8,6 +8,7 @@ pub mod finding;
 pub mod follow;
 pub mod graph;
 pub mod integration;
+pub mod local_patch;
 pub mod module;
 pub mod pattern;
 pub mod pins;

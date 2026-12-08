@@ -102,6 +102,14 @@ pub trait Repos {
     /// never moved.
     fn reference(&self, r: &crate::graph::Reference) -> Result<RefRead, RepoError>;
 
+    /// The Cargo config of each checkout of `repo` (its clone and the clone's worktrees) that has one: the
+    /// checkout's folder and the text of its `.cargo/config.toml`, never committed - where a local override lives.
+    /// None by default: a reader of committed text alone sees no checkout.
+    fn local_configs(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {
+        let _ = repo;
+        Ok(Vec::new())
+    }
+
     /// What reading found about the clones themselves, beside the edges: a tag `origin` moved that the clone
     /// holds as it was (`moved-by-hand`, `tag-origin`). Ask it after the reads; none by default.
     fn fetch_findings(&self) -> Vec<crate::Finding> {
