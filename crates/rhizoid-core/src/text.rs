@@ -78,10 +78,16 @@ pub fn same_text(a: &str, b: &str) -> bool {
     a.trim_end_matches('\n') == b.trim_end_matches('\n')
 }
 
-/// A release number: dot-separated whole numbers after a prefix, ordered as numbers.
+/// A release number: whole numbers after a prefix, ordered as numbers.
 pub fn release_number(tag: &str, prefix: &str) -> Option<Vec<u64>> {
-    let rest = tag.strip_prefix(prefix)?;
-    rest.split('.').map(|p| p.parse::<u64>().ok()).collect()
+    release_parts(tag.strip_prefix(prefix)?)
+}
+
+/// A release's numbers: whole numbers with one separator through it - dots (`0.43.0`), or dashes for a release
+/// named by its date (`2026-12-07`, which then orders as the numbers 2026, 12, 7). A mix (`1.1-rc1`) is no release.
+fn release_parts(release: &str) -> Option<Vec<u64>> {
+    let separator = if release.contains('.') { '.' } else { '-' };
+    release.split(separator).map(|p| p.parse::<u64>().ok()).collect()
 }
 
 /// The greatest release of `tags` that starts with `prefix`, as its number without the prefix.
@@ -106,8 +112,7 @@ pub fn cut_order(version: &str, suffix: &str) -> Option<(Vec<u64>, u64)> {
         }
         None => (version, 0),
     };
-    let numbers: Option<Vec<u64>> = release.split('.').map(|p| p.parse().ok()).collect();
-    Some((numbers?, n))
+    Some((release_parts(release)?, n))
 }
 
 /// The newest cut tag of `tags` (`PREFIX` + release + `suffix`'s text with its number): ordered by release, then N.
@@ -229,5 +234,20 @@ mod cut_tests {
         .collect();
         assert_eq!(latest_cut(&tags, "v", "-cut.N").as_deref(), Some("0.43.0-cut.10"));
         assert_eq!(latest_cut(&["v1.0.0".to_string()], "v", "-cut.N"), None);
+    }
+
+    #[test]
+    fn a_dated_release_orders_as_its_numbers_read_with_dash_as_the_separator() {
+        let o = |v: &str| cut_order(v, "-cut.N").unwrap();
+        assert_eq!(o("2026-12-07-cut.1"), (vec![2026, 12, 7], 1));
+        assert_eq!(o("2026-12-07"), (vec![2026, 12, 7], 0));
+        assert!(o("2026-12-07-cut.1") > o("2026-11-30-cut.9"));
+        assert_eq!(cut_order("1.1-rc1", "-cut.N"), None, "one separator through a release");
+        assert_eq!(cut_order("nightly", "-cut.N"), None);
+        let tags: Vec<String> = ["2026-11-30-cut.2", "2026-12-07-cut.1", "2026-12-07", "nightly"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(latest_cut(&tags, "", "-cut.N").as_deref(), Some("2026-12-07-cut.1"));
+        assert_eq!(release_number("2026-12-07", ""), Some(vec![2026, 12, 7]));
     }
 }

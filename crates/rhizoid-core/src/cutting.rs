@@ -745,7 +745,7 @@ pub fn carry_out(
                     }
                 }
                 let version = release.ok_or_else(|| {
-                    PortError(format!("no {prefix}RELEASE (numbers only) under {branch}: nothing to name a cut after"))
+                    PortError(format!("no {prefix}RELEASE (numbers, or a date YYYY-MM-DD) under {branch}: nothing to name a cut after"))
                 })?;
                 let n = names
                     .iter()

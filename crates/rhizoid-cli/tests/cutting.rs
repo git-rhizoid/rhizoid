@@ -558,3 +558,69 @@ fn a_rolling_upstream_tag_or_a_release_candidate_never_stops_a_cut() {
         "the rc is no release to cut"
     );
 }
+
+#[test]
+fn a_source_released_by_dated_tags_is_cut_by_date_and_its_cut_reads_current() {
+    // a source that tags each release by its date (2026-12-07) with no prefix, beside a rolling `nightly`
+    let w = world(None);
+    let work = w.root.join("upwork");
+    assert!(Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&w.upstream)
+        .arg(&work)
+        .status()
+        .unwrap()
+        .success());
+    git(&work, &["tag", "-a", "-m", "2026-11-30", "2026-11-30"]);
+    std::fs::write(work.join("NEW"), "a week on\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "a week on"]);
+    git(&work, &["tag", "-a", "-m", "2026-12-07", "2026-12-07"]);
+    git(&work, &["tag", "nightly"]);
+    git(&work, &["push", "-q", "origin", "master", "2026-11-30", "2026-12-07", "nightly"]);
+    let app = w.root.join("acme/app");
+    std::fs::create_dir_all(&app).unwrap();
+    git(&app, &["init", "-q", "-b", "master"]);
+    std::fs::write(
+        app.join("Cargo.toml"),
+        "[dependencies]\nra = { git = \"https://github.com/acme/fork\", tag = \"2026-12-07-cut.1\" }\n",
+    )
+    .unwrap();
+    git(&app, &["add", "-A"]);
+    git(&app, &["commit", "-q", "-m", "pin the cut"]);
+    w.graph(&format!(
+        "rev = \"HEAD\"\n\n[[fork]]\nfork = \"acme/fork\"\nupstream = \"{}\"\ncut_tags = \"\"\n\n\
+         [[tool]]\nname = \"ra\"\nsource = \"acme/fork\"\ntag_prefix = \"\"\ntag_suffix = \"-cut.N\"\n\
+         pin = \"Cargo.toml\"\nkey = \"dependencies.ra.tag\"\nfollowers = [\"acme/app\"]\n",
+        w.upstream.display()
+    ));
+    assert_eq!(w.rhizoid(&["import", "acme/fork", "now"]).status.code(), Some(0));
+
+    let cut = w.rhizoid(&["update", "acme/fork", "now"]);
+    assert_eq!(cut.status.code(), Some(0), "{cut:?}");
+    assert_eq!(
+        git(&w.fork, &["tag", "-l", "*-cut.*"]),
+        "2026-12-07-cut.1",
+        "named after the newest dated release under the patch tip"
+    );
+
+    git(&w.clone, &["fetch", "-q", "--tags", "origin"]);
+    let status = Command::new(bin())
+        .args(["status", "--graph"])
+        .arg(&w.graph)
+        .arg("--root")
+        .arg(&w.root)
+        // the fork edge asks the fork's URL; git is sent to the bare repository, as in the clone
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", format!("url.{}.insteadOf", w.fork.display()))
+        .env("GIT_CONFIG_VALUE_0", "https://github.com/acme/fork")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        report.lines().any(|l| l.starts_with("current ")
+            && l.contains(" acme/app <- acme/fork  tool-pin: ")
+            && l.ends_with("ra 2026-12-07-cut.1")),
+        "{status:?}"
+    );
+}
