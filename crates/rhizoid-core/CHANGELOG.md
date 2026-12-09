@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.3.21](https://github.com/git-rhizoid/rhizoid/compare/v0.3.20...v0.3.21) - 2026-12-09
+
+### Fixed
+
+- *(follow)* name the schema only in idealkb.toml from a GitHub source, as idealkb 0.36.2 ([#83](https://github.com/git-rhizoid/rhizoid/pull/83))
+
 ## [0.3.20](https://github.com/git-rhizoid/rhizoid/compare/v0.3.19...v0.3.20) - 2026-12-09
 
 ### Fixed
