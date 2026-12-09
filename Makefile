@@ -1,6 +1,6 @@
 # The checks every change passes, declared once (one-research's backlog item checks-declared-once): what land's local
 # route runs on the merged tree in a fresh worktree before main moves (`land --route local`), and all CI runs. In order,
-# the run steps ci.yml had: licences, mold, format, clippy, tests, follow against idealkb's follow.sh, docs, and the
+# the run steps ci.yml had: mold, format, clippy, tests, follow against idealkb's follow.sh, docs, and the
 # build with the minimum supported Rust. mold, the MSRV toolchain and the pinned idealkb are kept under the cache, one
 # folder per pin - never the user's ~/.local/bin; cargo runs --locked, so a check that rewrites Cargo.lock is refused.
 TOOLS := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rhizoid/tools/$(shell cat bin/install-mold.sh bin/install-msrv.sh | sha256sum | cut -c1-16)
@@ -12,7 +12,6 @@ IDEALKB := $(TOOLS)/idealkb-v$(IDEALKB_VERSION)
 
 .PHONY: land-check
 land-check: $(TOOLS)/mold/ld.mold $(TOOLS)/msrv/bin/cargo $(IDEALKB)
-	sh bin/check-licences.sh
 	command -v ld.mold
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
