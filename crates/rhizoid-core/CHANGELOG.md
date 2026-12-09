@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.3.20](https://github.com/git-rhizoid/rhizoid/compare/v0.3.19...v0.3.20) - 2026-12-09
+
+### Fixed
+
+- *(follow)* the pin names the schema of the release it follows, as idealkb 0.36's follow.sh ([#80](https://github.com/git-rhizoid/rhizoid/pull/80))
+
 ## [0.3.19]
 
 
