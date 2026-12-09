@@ -110,6 +110,13 @@ pub trait Repos {
         Ok(Vec::new())
     }
 
+    /// The `Cargo.lock` of each checkout of `repo` that has one, as it is on disk: the checkout's folder and the
+    /// text - where a lock written while an override was in place can outlive it. None by default.
+    fn local_locks(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {
+        let _ = repo;
+        Ok(Vec::new())
+    }
+
     /// What reading found about the clones themselves, beside the edges: a tag `origin` moved that the clone
     /// holds as it was (`moved-by-hand`, `tag-origin`). Ask it after the reads; none by default.
     fn fetch_findings(&self) -> Vec<crate::Finding> {

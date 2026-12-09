@@ -11,14 +11,18 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+/// A file's text in each checkout of a repository, by repository and file.
+type CheckoutFiles = std::collections::BTreeMap<(RepoName, String), Vec<(String, String)>>;
+
 pub struct GitRepos<'a> {
     root: PathBuf,
     graph: &'a Graph,
     fetch: bool,
     fetched: RefCell<BTreeSet<RepoName>>,
     moved: RefCell<Vec<Finding>>,
-    /// Each follower's checkouts' Cargo configs, read once a run: status asks per tool edge.
-    configs: RefCell<std::collections::BTreeMap<RepoName, Vec<(String, String)>>>,
+    /// Each follower's checkouts' uncommitted files (its Cargo config, its Cargo.lock), each read once a run:
+    /// status asks per tool edge.
+    checkout_files: RefCell<CheckoutFiles>,
 }
 
 impl<'a> GitRepos<'a> {
@@ -29,8 +33,33 @@ impl<'a> GitRepos<'a> {
             fetch,
             fetched: RefCell::default(),
             moved: RefCell::default(),
-            configs: RefCell::default(),
+            checkout_files: RefCell::default(),
         }
+    }
+
+    /// The text of `file` in each checkout of `repo` (its clone and the clone's worktrees) that has it as a readable
+    /// file, with the checkout's folder; read once a run.
+    fn in_checkouts(
+        &self,
+        repo: &RepoName,
+        file: &str,
+    ) -> Result<Vec<(String, String)>, RepoError> {
+        let key = (repo.clone(), file.to_string());
+        if let Some(read) = self.checkout_files.borrow().get(&key) {
+            return Ok(read.clone());
+        }
+        let dir = self.clone_dir(repo)?;
+        let checkouts = crate::git_cli::worktrees(&dir)
+            .map_err(|e| RepoError::Failed(format!("{repo}: {e}")))?;
+        let mut out = Vec::new();
+        for w in checkouts {
+            // a file that is not readable is none: Cargo builds nothing against it either
+            if let Ok(text) = std::fs::read_to_string(Path::new(&w.path).join(file)) {
+                out.push((w.path, text));
+            }
+        }
+        self.checkout_files.borrow_mut().insert(key, out.clone());
+        Ok(out)
     }
 
     fn clone_dir(&self, repo: &RepoName) -> Result<PathBuf, RepoError> {
@@ -178,22 +207,11 @@ impl Repos for GitRepos<'_> {
     }
 
     fn local_configs(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {
-        if let Some(read) = self.configs.borrow().get(repo) {
-            return Ok(read.clone());
-        }
-        let dir = self.clone_dir(repo)?;
-        let checkouts = crate::git_cli::worktrees(&dir)
-            .map_err(|e| RepoError::Failed(format!("{repo}: {e}")))?;
-        let mut out = Vec::new();
-        for w in checkouts {
-            let file = Path::new(&w.path).join(rhizoid_core::local_patch::CONFIG);
-            // a config that is not a readable file is none: Cargo builds nothing against it either
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                out.push((w.path, text));
-            }
-        }
-        self.configs.borrow_mut().insert(repo.clone(), out.clone());
-        Ok(out)
+        self.in_checkouts(repo, rhizoid_core::local_patch::CONFIG)
+    }
+
+    fn local_locks(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {
+        self.in_checkouts(repo, rhizoid_core::local_patch::LOCK)
     }
 
     fn tags(&self, repo: &RepoName) -> Result<Vec<String>, RepoError> {

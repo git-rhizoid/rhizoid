@@ -624,6 +624,9 @@ impl Cx<'_> {
             });
         }
         let local = crate::local_patch::override_of(self.repos, follower, &t.source)?;
+        // with the override out, a lock its builds wrote can still take the packages from the worktree's folders
+        let stale_lock =
+            self.lock_to_folder(t, follower, &text, local.as_ref().map(|o| o.checkout.as_str()))?;
         out.push(match (pinned, local) {
             (pinned, Some(o)) => edge(Check::ToolPin).is(
                 Verdict::PatchedToWorktree,
@@ -644,6 +647,7 @@ impl Cx<'_> {
                 .behind(format!("{} names no {} version; latest {latest}", t.pin, t.name)),
         });
         out.extend(one_place);
+        out.extend(stale_lock);
         if let Some(l) = &t.listed_in {
             let list = self.repos.file(&l.repo, rev, &l.file)?.ok_or_else(|| {
                 RepoError::Failed(format!(
@@ -670,6 +674,55 @@ impl Cx<'_> {
             });
         }
         Ok(())
+    }
+
+    /// The checkouts of the follower, but the one still under an override, whose Cargo.lock at their root still takes
+    /// packages of a Cargo tool pin from a folder - written by a build while an override was in place, and not given
+    /// back - as one `patched-to-worktree` finding naming each: `cargo --locked` refuses there. None when the pin is no
+    /// Cargo manifest, or every lock takes them from their source.
+    fn lock_to_folder(
+        &self,
+        t: &Tool,
+        follower: &RepoName,
+        manifest: &str,
+        overridden: Option<&str>,
+    ) -> Result<Option<Finding>, RepoError> {
+        if std::path::Path::new(&t.pin).file_name().map_or(true, |n| n != "Cargo.toml") {
+            return Ok(None);
+        }
+        let Ok(deps) = crate::local_patch::git_dependencies(manifest, &t.source) else {
+            return Ok(None);
+        };
+        let packages: Vec<String> = deps.into_iter().map(|d| d.package).collect();
+        let mut stale = Vec::new();
+        for (checkout, lock) in self.repos.local_locks(follower)? {
+            // a checkout still under its override already says so on the tool pin
+            if overridden == Some(checkout.as_str()) {
+                continue;
+            }
+            let found = crate::local_patch::locked_to_folder(&lock, &packages);
+            if !found.is_empty() {
+                stale.push(format!(
+                    "{checkout}/{} takes {} from a folder",
+                    crate::local_patch::LOCK,
+                    found.join(", ")
+                ));
+            }
+        }
+        if stale.is_empty() {
+            return Ok(None);
+        }
+        let edge =
+            Edge { follower: follower.as_str(), source: t.source.as_str(), check: Check::ToolLock };
+        Ok(Some(edge.is(
+            Verdict::PatchedToWorktree,
+            format!(
+                "{}, not from {}'s tag, with no override in place: `cargo --locked` refuses there until a build \
+                 without --locked relocks it",
+                stale.join("; "),
+                t.source
+            ),
+        )))
     }
 
     fn fork(&self, f: &Fork, out: &mut Vec<Finding>) -> Result<(), RepoError> {

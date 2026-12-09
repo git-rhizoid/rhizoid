@@ -124,6 +124,22 @@ fn world() -> World {
 }
 
 impl World {
+    /// The environment cargo runs in, here and in rhizoid's own `cargo update`: its own CARGO_HOME, the cutting's
+    /// URL sent to the bare repository.
+    fn cargo_env(&self) -> Vec<(String, String)> {
+        [
+            ("CARGO_HOME", self.root.join("cargo-home").display().to_string()),
+            ("CARGO_TARGET_DIR", self.root.join("target").display().to_string()),
+            ("CARGO_NET_GIT_FETCH_WITH_CLI", "true".to_string()),
+            ("GIT_CONFIG_COUNT", "1".to_string()),
+            ("GIT_CONFIG_KEY_0", format!("url.{}.insteadOf", self.bare_lib.display())),
+            ("GIT_CONFIG_VALUE_0", URL.to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect()
+    }
+
     fn rhizoid(&self, args: &[&str]) -> Output {
         Command::new(bin())
             .args(args)
@@ -131,6 +147,7 @@ impl World {
             .arg(&self.graph)
             .env("AGENT_WORKTREES", self.root.join("worktrees"))
             .envs(IDENTITY)
+            .envs(self.cargo_env())
             .output()
             .unwrap()
     }
@@ -142,21 +159,40 @@ impl World {
         self.rhizoid(&all)
     }
 
-    /// cargo run in the consumer's checkout, its own CARGO_HOME, the cutting's URL sent to the bare repository.
-    fn run_app(&self) -> String {
-        let out = Command::new("cargo")
-            .args(["run", "-q"])
+    /// cargo in the consumer's checkout, in [`World::cargo_env`].
+    fn cargo(&self, args: &[&str]) -> Output {
+        Command::new("cargo")
+            .args(args)
             .current_dir(&self.app)
-            .env("CARGO_HOME", self.root.join("cargo-home"))
-            .env("CARGO_TARGET_DIR", self.root.join("target"))
-            .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", format!("url.{}.insteadOf", self.bare_lib.display()))
-            .env("GIT_CONFIG_VALUE_0", URL)
+            .envs(self.cargo_env())
             .output()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// cargo run in the consumer's checkout: what it prints.
+    fn run_app(&self) -> String {
+        let out = self.cargo(&["run", "-q"]);
         assert!(out.status.success(), "cargo run: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// cargo run --locked: what it prints, the lock left as it is or the run refused.
+    fn run_app_locked(&self) -> String {
+        let out = self.cargo(&["run", "-q", "--locked"]);
+        assert!(
+            out.status.success(),
+            "cargo run --locked: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// A worktree of the cutting at worktrees/acme-lib/change whose greet says "two".
+    fn change(&self) -> PathBuf {
+        let tree = self.root.join("worktrees/acme-lib/change");
+        git(&self.lib, &["worktree", "add", "-q", "-b", "change", tree.to_str().unwrap()]);
+        write(&tree, "crates/greet/src/lib.rs", &greet("two"));
+        tree
     }
 }
 
@@ -219,9 +255,15 @@ fn a_consumer_builds_against_a_worktree_until_the_cut_and_bump_then_moves_its_ta
     let off = w.rhizoid(&["use-tag", "acme/lib", "--repo", app]);
     assert_eq!(off.status.code(), Some(0), "{off:?}");
     assert!(!w.app.join(".cargo/config.toml").exists(), "nothing else was in it: it is gone");
-    assert_eq!(w.run_app(), "one", "back on its tag");
+    assert_eq!(
+        value(&off, "lock").as_deref(),
+        Some("given back: the pins did not move"),
+        "{off:?}"
+    );
+    assert_eq!(w.run_app_locked(), "one", "back on its tag, the lock as it was: --locked passes");
     let behind = w.with_root(&["status"]);
     assert!(tool_pin_line(&behind).starts_with("behind "), "{behind:?}");
+    assert!(!String::from_utf8_lossy(&behind.stdout).contains("tool-lock"), "{behind:?}");
 
     let bumped = w.with_root(&["bump", "now", "--only", "acme/app"]);
     assert_eq!(value(&bumped, "pin.1.state").as_deref(), Some("bumped"), "{bumped:?}");
@@ -230,6 +272,111 @@ fn a_consumer_builds_against_a_worktree_until_the_cut_and_bump_then_moves_its_ta
         git(&w.app, &["show", &format!("{branch}:Cargo.toml")]).contains("tag = \"1.0.0-cut.2\""),
         "the Cargo tag moved to the cut made from the change"
     );
+}
+
+#[test]
+fn a_pin_moved_under_the_override_is_relocked_to_its_new_tag() {
+    let w = world();
+    assert_eq!(w.run_app(), "one");
+    let tree = w.change();
+    let app = w.app.to_str().unwrap();
+    let on = w.rhizoid(&["use-worktree", "acme/lib", tree.to_str().unwrap(), "--repo", app]);
+    assert_eq!(on.status.code(), Some(0), "{on:?}");
+    assert_eq!(w.run_app(), "two");
+    // the change is cut, and the consumer's pin moved to the cut by hand while the override was in place
+    git(&tree, &["commit", "-q", "-am", "two"]);
+    git(&tree, &["tag", "1.0.0-cut.2"]);
+    git(&tree, &["push", "-q", "origin", "change", "1.0.0-cut.2"]);
+    let manifest = std::fs::read_to_string(w.app.join("Cargo.toml")).unwrap();
+    write(&w.app, "Cargo.toml", &manifest.replace("1.0.0-cut.1", "1.0.0-cut.2"));
+    let off = w.rhizoid(&["use-tag", "acme/lib", "--repo", app]);
+    assert_eq!(off.status.code(), Some(0), "{off:?}");
+    assert_eq!(
+        value(&off, "lock").as_deref(),
+        Some("relocked: a pin moved, so greet resolved again from their pins"),
+        "{off:?}"
+    );
+    assert_eq!(w.run_app_locked(), "two", "the lock takes greet from the new tag: --locked passes");
+}
+
+#[test]
+fn a_dependency_added_under_the_override_stays_in_the_lock() {
+    let w = world();
+    assert_eq!(w.run_app(), "one");
+    let tree = w.change();
+    let app = w.app.to_str().unwrap();
+    let on = w.rhizoid(&["use-worktree", "acme/lib", tree.to_str().unwrap(), "--repo", app]);
+    assert_eq!(on.status.code(), Some(0), "{on:?}");
+    // while the override is in, the consumer takes on a dependency of its own: the lock gains it
+    write(
+        &w.app,
+        "extra/Cargo.toml",
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    write(&w.app, "extra/src/lib.rs", "");
+    let manifest = std::fs::read_to_string(w.app.join("Cargo.toml")).unwrap();
+    write(&w.app, "Cargo.toml", &format!("{manifest}extra = {{ path = \"extra\" }}\n"));
+    assert_eq!(w.run_app(), "two");
+    let off = w.rhizoid(&["use-tag", "acme/lib", "--repo", app]);
+    assert_eq!(off.status.code(), Some(0), "{off:?}");
+    assert!(value(&off, "lock").unwrap().starts_with("relocked: "), "{off:?}");
+    let lock = std::fs::read_to_string(w.app.join("Cargo.lock")).unwrap();
+    assert!(lock.contains("name = \"extra\""), "the dependency added since is kept: {lock}");
+    assert_eq!(w.run_app_locked(), "one", "greet from its tag again: --locked passes");
+}
+
+#[test]
+fn a_second_use_worktree_keeps_what_the_first_found() {
+    let w = world();
+    assert_eq!(w.run_app(), "one");
+    let tree = w.change();
+    let app = w.app.to_str().unwrap();
+    let tree_arg = tree.to_str().unwrap();
+    let first = w.rhizoid(&["use-worktree", "acme/lib", tree_arg, "--repo", app]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(w.run_app(), "two");
+    let second = w.rhizoid(&["use-worktree", "acme/lib", tree_arg, "--repo", app]);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert!(value(&second, "lock-kept").unwrap().ends_with(" (from before)"), "{second:?}");
+    let off = w.rhizoid(&["use-tag", "acme/lib", "--repo", app]);
+    assert_eq!(
+        value(&off, "lock").as_deref(),
+        Some("given back: the pins did not move"),
+        "{off:?}"
+    );
+    assert_eq!(w.run_app_locked(), "one", "the lock from before the first, not the override's");
+}
+
+#[test]
+fn status_names_a_lock_left_pointing_at_a_worktree() {
+    let w = world();
+    let tree = w.change();
+    let app = w.app.to_str().unwrap();
+    let on = w.rhizoid(&["use-worktree", "acme/lib", tree.to_str().unwrap(), "--repo", app]);
+    assert_eq!(on.status.code(), Some(0), "{on:?}");
+    assert_eq!(w.run_app(), "two");
+    // the override taken out by hand, not by use-tag: the lock still takes greet from the worktree
+    std::fs::remove_file(w.app.join(".cargo/config.toml")).unwrap();
+    let refused = w.cargo(&["build", "-q", "--locked"]);
+    assert!(!refused.status.success(), "cargo --locked refuses the lock: {refused:?}");
+    let status = w.with_root(&["status"]);
+    assert_eq!(status.status.code(), Some(1), "{status:?}");
+    let line = String::from_utf8_lossy(&status.stdout)
+        .lines()
+        .find(|l| l.contains(" acme/app <- acme/lib  tool-lock: "))
+        .unwrap_or_else(|| panic!("no tool-lock line: {status:?}"))
+        .to_string();
+    assert!(line.starts_with("patched-to-worktree "), "{line}");
+    assert!(
+        line.contains(&format!("{}/Cargo.lock takes greet from a folder", w.app.display())),
+        "{line}"
+    );
+    assert!(line.contains("a build without --locked relocks it"), "{line}");
+    // as the line says: a build without --locked relocks it, and status has nothing more to say
+    assert_eq!(w.run_app(), "one");
+    assert_eq!(w.run_app_locked(), "one");
+    let after = w.with_root(&["status"]);
+    assert!(!String::from_utf8_lossy(&after.stdout).contains("tool-lock"), "{after:?}");
 }
 
 #[test]

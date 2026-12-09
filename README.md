@@ -385,14 +385,23 @@ package's folder in DIR with `cargo metadata --no-deps`, and writes one marked p
 `.cargo/config.toml` - `[patch."URL"]`, each package `{ path = ... }` (Cargo reads `[patch]` from its config since
 1.56). The file is kept out of the checkout's commits: ignored already, or named in the clone's `info/exclude`; a
 checkout that tracks its `.cargo/config.toml` is refused. It prints `config=`, `patch.N=URL PACKAGE -> FOLDER` and
-`kept-out=`. `use-tag` takes out only the part rhizoid wrote (the file goes when nothing else was in it), and the
-consumer builds against its pinned tag again.
+`kept-out=`. A build against the patch rewrites the checkout's `Cargo.lock` to take the patched packages from their
+folders. So `use-worktree` keeps the workspace's lock as it found it, and the text of the pin files, under the clone's
+git folder (`rhizoid/use-worktree/OWNER__NAME.json`, `lock-kept=`); a second `use-worktree` while the override is in
+keeps what the first found. `use-tag` takes out only the part rhizoid wrote (the file goes when nothing else was in
+it), then gives the lock back whole (`lock=given back: ...`) when no pin of MODULE moved and the lock changed in
+nothing but the patched packages. Otherwise it relocks only those packages (`lock=relocked: ...`): it takes their
+folder entries out of the lock as it is now, and cargo resolves them again from their pins, keeping every other entry.
+Either way `cargo build --locked` passes right after, against the pinned tag. A `use-tag` that failed at the lock is
+run again for the lock alone.
 
 While a checkout of a follower (its clone or any of the clone's worktrees) patches a source, `status` says
 `patched-to-worktree` on that tool pin - drift, never current - and `bump now` moves none of its pins on that source
 (`pin.N.state=refused`, a standing reason, as `pin-copies` is). A build against the patch rewrites `Cargo.lock`
-too; that is why nothing lands while the override is in place. The loop: `use-worktree`, build and change in the
-worktree, cut (`rhizoid update MODULE now` tags the patch branch RELEASE-cut.N), `use-tag`, then `bump now` moves the
+too; that is why nothing lands while the override is in place. A checkout with no override in place whose root
+`Cargo.lock` still takes the pin's packages from a folder (the override taken out by hand, say) is named in a
+`tool-lock` finding, `patched-to-worktree`: `cargo --locked` refuses there until a build without `--locked` relocks it.
+The loop: `use-worktree`, build and change in the worktree, cut (`rhizoid update MODULE now` tags the patch branch RELEASE-cut.N), `use-tag`, then `bump now` moves the
 Cargo tag to the new cut.
 
 ## rhizoid follow

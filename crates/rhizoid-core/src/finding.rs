@@ -57,6 +57,9 @@ pub enum Check {
     ToolListed,
     /// A tool pin's tag name is written in one place: its pin file (and the files committed with it).
     PinCopies,
+    /// A checkout's Cargo.lock takes a tool pin's packages from their source, not from a worktree's folder that an
+    /// override, since taken out, wrote into it.
+    ToolLock,
     /// A fork's tracking branch against its upstream's head.
     ForkTrack,
     /// A repository's branch and tag names against the scheme its graph gives.
@@ -91,6 +94,7 @@ impl Check {
             Check::ToolPin => "tool-pin",
             Check::ToolListed => "tool-listed",
             Check::PinCopies => "pin-copies",
+            Check::ToolLock => "tool-lock",
             Check::ForkTrack => "fork-track",
             Check::NameScheme => "name-scheme",
             Check::TopicBase => "topic-base",
