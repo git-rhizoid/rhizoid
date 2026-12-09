@@ -1,5 +1,4 @@
 [workspace]
-changelog_config = "cliff.toml"
 dependencies_update = false
 # delivered as git tags and GitHub releases (`cargo install --git ... --tag vX.Y.Z rhizoid-cli`), not through crates.io
 publish = false
@@ -20,5 +19,9 @@ changelog_include = ["rhizoid-core"]
 [[package]]
 name = "rhizoid-core"
 version_group = "rhizoid"
+# its releases are the program's tags: release-plz reads its last release off v{{ version }}, never making a tag of its
+# own - with the default rhizoid-core-v{{ version }}, which no tag has, it counted every commit since the first into
+# each release's changelog (v0.3.16 to v0.3.18)
+git_tag_name = "v{{ version }}"
 git_tag_enable = false
 git_release_enable = false

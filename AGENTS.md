@@ -31,9 +31,10 @@ cargo test --workspace --all-features
    `bin/install-msrv.sh`, which `make land-check` builds the workspace with, all need to move
    together if this ever changes). If you ever do want a real MSRV bump, do it by hand in all three
    places, deliberately.
-6. **Never edit `CHANGELOG.md` by hand** - `release-plz` generates it from commit history via
-   `cliff.toml`. A commit can add a `User-Facing: <text>` footer to control exactly what shows up
-   in the changelog line, when the raw commit message isn't the right wording for a release note.
+6. **Never edit a `CHANGELOG.md` by hand** - `release-plz` writes `crates/rhizoid-cli/CHANGELOG.md`
+   (with rhizoid-core's changes in it) from the squash-merged PR titles, in its own built-in form:
+   no template (argenv's decision 2026-12-08-changelog-without-a-template). The PR title is the
+   changelog line, so word it as one.
 
 ## Releases
 Every push to `main` updates one open release PR (version bump + changelog). Merging it cuts the

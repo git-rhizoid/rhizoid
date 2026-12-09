@@ -26,7 +26,6 @@ path = [
   "Cargo.toml",
   "Makefile",
   "README.md",
-  "cliff.toml",
   "clippy.toml",
   "init_devenv.sh",
   "release-plz.toml",

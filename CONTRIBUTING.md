@@ -27,14 +27,8 @@ Scope is optional, from no fixed list.
 
 ## Changelog wording
 
-The changelog is generated from commit messages via `cliff.toml`. If the raw commit message isn't
-the right wording for a release note, add a footer:
-```
-feat(parser): rewrite the tokenizer for streaming input
-
-User-Facing: parsing large files no longer loads the whole input into memory first.
-```
-The `User-Facing:` line is what shows up in `CHANGELOG.md`; the rest is developer-facing context.
+release-plz writes `crates/rhizoid-cli/CHANGELOG.md` from the squash-merged PR titles, in its own
+built-in form - no template, no footer: the PR title is the changelog line, so word it as one.
 
 ## Workflow
 
