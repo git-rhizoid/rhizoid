@@ -2,7 +2,7 @@
 
 ## PR titles: Conventional Commits
 
-PR titles are linted (`pr-title.yml`) against [Conventional Commits](https://www.conventionalcommits.org/):
+PR titles are checked by `land`, which refuses one that is not [Conventional Commits](https://www.conventionalcommits.org/):
 `type(scope): subject`, lowercase, imperative mood. `release-plz` reads the squash-merged commit
 (the PR title) to decide the next version and write the changelog entry, so the type you pick has
 a real effect - the same mapping as [argenv](https://github.com/argenv-opencommons/argenv):
@@ -23,9 +23,7 @@ a real effect - the same mapping as [argenv](https://github.com/argenv-opencommo
 A breaking change adds `!` after the type/scope (`feat!: ...`) or a `BREAKING CHANGE:` footer, and
 bumps major.
 
-Scope is optional. This template ships with no fixed scope list (a fresh repo has no established
-parts yet) - once the project's shape settles, add one to `.github/workflows/pr-title.yml`'s
-`scopes:` list, the way argenv's does (`model`, `cli`, `contract`, ...).
+Scope is optional, from no fixed list.
 
 ## Changelog wording
 

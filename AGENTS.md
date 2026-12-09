@@ -15,23 +15,22 @@ cargo test --workspace --all-features
 ```
 
 ## Conventions
-1. **Conventional Commits on the PR title**, not necessarily every commit inside it - `pr-title.yml`
-   lints the title, and `release-plz` reads the squash-merged result to decide the version bump and
+1. **Conventional Commits on the PR title**, not necessarily every commit inside it - `land` refuses
+   a title that is not one, and `release-plz` reads the squash-merged result to decide the version bump and
    changelog entry. See `CONTRIBUTING.md` for the exact type/scope format.
 2. **One test file per concern** under `tests/`, not one large `tests.rs` - see
    [argenv](https://github.com/argenv-opencommons/argenv)'s `crates/argenv/tests/*.rs` for the
    pattern this follows.
 3. **`cargo fmt` and `cargo clippy --all-targets -- -D warnings` must both be clean** before a PR -
-   CI enforces this, but check locally first; `--all-targets` means a lint firing only in a test or
+   the checks are declared once, in the Makefile's `land-check`, which land's local route and CI
+   both run (`make land-check` locally first); `--all-targets` means a lint firing only in a test or
    example still counts.
 4. **`cargo doc` must build with no warnings** (`RUSTDOCFLAGS=-D warnings`) - undocumented public
    items are a CI failure, not a style nit.
-5. **MSRV is 1.75.0** (`Cargo.toml`'s `rust-version`, `clippy.toml`'s `msrv`, and the CI `msrv` job
-   all need to move together if this ever changes). Dependabot is configured to ignore
-   `dtolnay/rust-toolchain` for exactly this reason - it can't tell "a version pinned as a floor to
-   test against" from "a version to keep current," and will otherwise propose bumping the MSRV job
-   to the latest Rust release, silently defeating it. If you ever do want a real MSRV bump, do it by
-   hand in all three places, deliberately - never accept a Dependabot PR that touches this pin.
+5. **MSRV is 1.75.0** (`Cargo.toml`'s `rust-version`, `clippy.toml`'s `msrv`, and
+   `bin/install-msrv.sh`, which `make land-check` builds the workspace with, all need to move
+   together if this ever changes). If you ever do want a real MSRV bump, do it by hand in all three
+   places, deliberately.
 6. **Never edit `CHANGELOG.md` by hand** - `release-plz` generates it from commit history via
    `cliff.toml`. A commit can add a `User-Facing: <text>` footer to control exactly what shows up
    in the changelog line, when the raw commit message isn't the right wording for a release note.

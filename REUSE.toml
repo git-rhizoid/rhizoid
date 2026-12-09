@@ -23,6 +23,7 @@ path = [
   "CONTRIBUTING.md",
   "Cargo.lock",
   "Cargo.toml",
+  "Makefile",
   "README.md",
   "cliff.toml",
   "clippy.toml",
