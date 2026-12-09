@@ -47,7 +47,7 @@ jobs:
       # 2026-12-03-ci-pins-idealkb) - a new idealkb release arrives as its own bump pull request, gated here.
       - name: Follow agrees with idealkb's follow.sh
         run: |
-          git clone -q --depth 1 --branch v0.35.0 https://github.com/grenudi/ideal-knowledge-base "$RUNNER_TEMP/idealkb"
+          git clone -q --depth 1 --branch v0.36.1 https://github.com/grenudi/ideal-knowledge-base "$RUNNER_TEMP/idealkb"
           RHIZOID_IDEALKB="$RUNNER_TEMP/idealkb" cargo test -p rhizoid-cli --test follow_agrees
 
       - name: Docs (warnings are errors)
