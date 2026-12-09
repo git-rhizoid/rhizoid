@@ -418,7 +418,10 @@ root when it names none; a folder outside the repository or not there refused, a
 list names, as that release has them (`#! from = DIR/` serves them from a folder, laid at the base's root); the part
 of a file between its `MARKER:begin` and `MARKER:end` lines (`#! marker =`, default `idealkb`); the files the pin
 names as `own` left as they are, with `diff -u` of what the release changed in them; the pin file (`#! pin =`, default
-`idealkb.toml`) moved to the release, its `source` kept, or made. The shell's ways are kept too: texts compared
+`idealkb.toml`) moved to the release, its `source` kept, or made - and, when the source has an `origin`, its first
+line naming the schema of that release (`#:schema https://raw.githubusercontent.com/OWNER/REPO/vVERSION/schema/
+idealkb.schema.json`, any other `#:schema` line taken out), as follow.sh does since idealkb 0.36. The shell's ways
+are kept too: texts compared
 without their trailing newlines, `generic` lines split on whitespace, and a listed file the release lacks ending it
 there with git's 128.
 

@@ -198,9 +198,36 @@ pub fn follow(
             code: 1,
         });
     }
+    // as follow.sh since idealkb 0.36: with an origin, the pin's first line names the schema of the release it names
+    // (`sed '/^#:schema /d'`, then `sed '1i #:schema URL'`)
+    if !origin.is_empty() {
+        let named = name_schema(&moved, &origin, version);
+        std::fs::write(&pin, named).map_err(|e| io(e, &pin))?;
+    }
     let before = if old.is_empty() { "not followed before" } else { old.as_str() };
     said.push_str(&format!("{who} {version}: {before} -> {version}\n"));
     Ok(Followed { said, complained, code: if drift { 3 } else { 0 } })
+}
+
+/// The pin with its first line naming the schema of the release `version` of `origin` (`owner/repo`), as follow.sh
+/// writes it: every line starting `#:schema ` taken out, then the one line put first. A pin with no lines stays
+/// empty, as `sed 1i` leaves an empty file.
+fn name_schema(pin: &[u8], origin: &str, version: &str) -> Vec<u8> {
+    let kept: Vec<u8> = pin
+        .split_inclusive(|c| *c == b'\n')
+        .filter(|l| !l.starts_with(b"#:schema "))
+        .flatten()
+        .copied()
+        .collect();
+    if kept.is_empty() {
+        return kept;
+    }
+    let mut out = format!(
+        "#:schema https://raw.githubusercontent.com/{origin}/v{version}/schema/idealkb.schema.json\n"
+    )
+    .into_bytes();
+    out.extend(kept);
+    out
 }
 
 /// Where the base of the repository `root` is, as ideal-knowledge-base's `bin/base-dir.sh` finds it: the folder the
@@ -406,6 +433,22 @@ fn diff_u(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As idealkb 0.36.1's bin/test-follow.sh expects of follow.sh: one schema line, first, naming the release.
+    #[test]
+    fn the_pin_names_the_schema_of_its_release_once_and_first() {
+        let line = "#:schema https://raw.githubusercontent.com/own/slice/v1.1.0/schema/idealkb.schema.json\n";
+        let pin = b"# comment\nsource = \"own/slice\"\nversion = \"1.1.0\"\n";
+        let named = name_schema(pin, "own/slice", "1.1.0");
+        assert_eq!(named, [line.as_bytes(), pin].concat());
+        let older = [b"#:schema https://example.org/v1.0.0/x.json\n".as_slice(), pin].concat();
+        assert_eq!(name_schema(&older, "own/slice", "1.1.0"), named, "an older line goes");
+        assert_eq!(name_schema(&named, "own/slice", "1.1.0"), named, "named again: the same");
+        assert!(
+            name_schema(b"", "own/slice", "1.1.0").is_empty(),
+            "sed 1i leaves an empty file empty"
+        );
+    }
 
     #[test]
     fn the_shells_ways_are_kept() {
