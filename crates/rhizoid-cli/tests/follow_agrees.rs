@@ -135,7 +135,109 @@ fn scenarios() -> Vec<Scenario> {
         ]
     };
     let pin = "source = \"x/src\"\nversion = \"0.1.0\"\nown = [\"records/part.sql\"]\n";
-    vec![
+    // a source whose generic names no pin file: its pin is idealkb.toml, the one that names a schema (follow.sh
+    // since idealkb 0.36.2)
+    let kb_two = || {
+        vec![
+            (
+                "0.1.0",
+                vec![("generic", "queries/phone.sql\n"), ("queries/phone.sql", "-- phone v1\n")],
+            ),
+            ("0.2.0", vec![("queries/phone.sql", "-- phone v2\n")]),
+        ]
+    };
+    let schema = |owner: &str, v: &str| {
+        format!(
+            "#:schema https://raw.githubusercontent.com/{owner}/v{v}/schema/idealkb.schema.json\n"
+        )
+    };
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let schema_lines = vec![
+        Scenario {
+            origin: Some("https://github.com/x/src.git"),
+            name: "an idealkb.toml with schema lines, first and further down: both go, the release's put first",
+            releases: kb_two(),
+            base: vec![(
+                "idealkb.toml",
+                leak(format!("{}source = \"x/src\"\n#:schema elsewhere\nversion = \"0.1.0\"\nown = []\n", schema("x/src", "0.1.0"))),
+            )],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("git@github.com:x/src.git"),
+            name: "an scp-style GitHub origin: an idealkb.toml without a schema line gets one",
+            releases: kb_two(),
+            base: vec![("idealkb.toml", "source = \"x/src\"\nversion = \"0.1.0\"\nown = []\n")],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://github.example.org/x/src.git"),
+            name: "a host that only starts like GitHub's (an enterprise or a mirror): no schema line",
+            releases: kb_two(),
+            base: vec![("idealkb.toml", "source = \"x/src\"\nversion = \"0.1.0\"\nown = []\n")],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://githubXcom/x/src.git"),
+            name: "the dot in github.com is a dot, not any character: no schema line",
+            releases: kb_two(),
+            base: vec![("idealkb.toml", "source = \"x/src\"\nversion = \"0.1.0\"\nown = []\n")],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://github.com/x/src.git"),
+            name: "an idealkb.toml already naming this release's schema: the line is not doubled",
+            releases: kb_two(),
+            base: vec![(
+                "idealkb.toml",
+                leak(format!("{}source = \"x/src\"\nversion = \"0.2.0\"\nown = []\n", schema("x/src", "0.2.0"))),
+            )],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://github.com/x/src"),
+            name: "an idealkb.toml with no newline at its end: the schema line put first, the end left without one",
+            releases: kb_two(),
+            base: vec![("idealkb.toml", "source = \"x/src\"\nversion = \"0.1.0\"")],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://github.com/x/src.git"),
+            name: "a first follow from GitHub: the idealkb.toml made names the schema",
+            releases: kb_two(),
+            base: vec![],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://github.com/x/src.git"),
+            name: "a pin file other than idealkb.toml: its schema line is left as it is, none added",
+            releases: two(vec![]),
+            base: vec![(
+                "devicebase.toml",
+                "#:schema https://example.org/devicebase.json\nsource = \"x/src\"\nversion = \"0.1.0\"\nown = []\n",
+            )],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://codeberg.org/x/src.git"),
+            name: "an origin not on GitHub: the idealkb.toml's schema line is left as it is, none added",
+            releases: kb_two(),
+            base: vec![(
+                "idealkb.toml",
+                leak(format!("{}source = \"x/src\"\nversion = \"0.1.0\"\nown = []\n", schema("x/src", "0.1.0"))),
+            )],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: Some("https://codeberg.org/x/src.git"),
+            name: "a first follow from a host not GitHub: the idealkb.toml made names no schema",
+            releases: kb_two(),
+            base: vec![],
+            version: "0.2.0",
+        },
+    ];
+    // the scenarios other tests name by index come first
+    let mut all = vec![
         Scenario {
             origin: None,
             name: "test-follow's own: a second source, its marker part, an own file",
@@ -308,7 +410,9 @@ fn scenarios() -> Vec<Scenario> {
             base: vec![("devicebase.toml", pin)],
             version: "9.9.9",
         },
-    ]
+    ];
+    all.extend(schema_lines);
+    all
 }
 
 /// Build a scenario: its source, and its base twice (one for the shell, one for rhizoid).

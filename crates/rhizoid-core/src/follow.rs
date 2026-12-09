@@ -49,7 +49,8 @@ pub fn follow(
     let at = |v: &str, path: &str| -> Result<Vec<u8>, PortError> {
         Ok(git.show(&format!("v{v}"), path)?.unwrap_or_default())
     };
-    let origin = git.remote_url("origin")?.map(|u| owner_repo(&u)).unwrap_or_default();
+    let origin_url = git.remote_url("origin")?;
+    let origin = origin_url.as_deref().map(owner_repo).unwrap_or_default();
     let who = Path::new(if origin.is_empty() { source.as_os_str() } else { origin.as_ref() })
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -67,7 +68,7 @@ pub fn follow(
         return Ok(refused(String::new(), format!("follow: the marker {mark:?} is a regular expression to the shell; rhizoid takes a plain word"), 2));
     }
     let from = header("from").unwrap_or_default();
-    let pin = root.join(pin_name);
+    let pin = root.join(&pin_name);
     let base = match base_folder(root) {
         Ok(dir) => dir,
         Err(complaint) => return Ok(refused(String::new(), complaint, 2)),
@@ -198,9 +199,11 @@ pub fn follow(
             code: 1,
         });
     }
-    // as follow.sh since idealkb 0.36: with an origin, the pin's first line names the schema of the release it names
-    // (`sed '/^#:schema /d'`, then `sed '1i #:schema URL'`)
-    if !origin.is_empty() {
+    // as follow.sh since idealkb 0.36.2: the pin's first line names the schema of the release it names (`sed
+    // '/^#:schema /d'`, then `sed '1i #:schema URL'`) only when the pin file is idealkb.toml and the origin's URL
+    // holds `github.com` (`grep -q 'github\.com'`): no other file has such a schema, no other host serves that URL
+    let on_github = origin_url.as_deref().is_some_and(|u| u.contains("github.com"));
+    if !origin.is_empty() && pin_name == "idealkb.toml" && on_github {
         let named = name_schema(&moved, &origin, version);
         std::fs::write(&pin, named).map_err(|e| io(e, &pin))?;
     }
@@ -210,23 +213,17 @@ pub fn follow(
 }
 
 /// The pin with its first line naming the schema of the release `version` of `origin` (`owner/repo`), as follow.sh
-/// writes it: every line starting `#:schema ` taken out, then the one line put first. A pin with no lines stays
-/// empty, as `sed 1i` leaves an empty file.
+/// writes it: every line starting `#:schema ` taken out, then the one line put first. It is called only on a pin
+/// that holds its version line, so a line is always left to put it before (`sed 1i` writes nothing into an empty
+/// file).
 fn name_schema(pin: &[u8], origin: &str, version: &str) -> Vec<u8> {
-    let kept: Vec<u8> = pin
-        .split_inclusive(|c| *c == b'\n')
-        .filter(|l| !l.starts_with(b"#:schema "))
-        .flatten()
-        .copied()
-        .collect();
-    if kept.is_empty() {
-        return kept;
-    }
     let mut out = format!(
         "#:schema https://raw.githubusercontent.com/{origin}/v{version}/schema/idealkb.schema.json\n"
     )
     .into_bytes();
-    out.extend(kept);
+    out.extend(
+        pin.split_inclusive(|c| *c == b'\n').filter(|l| !l.starts_with(b"#:schema ")).flatten(),
+    );
     out
 }
 
@@ -444,10 +441,6 @@ mod tests {
         let older = [b"#:schema https://example.org/v1.0.0/x.json\n".as_slice(), pin].concat();
         assert_eq!(name_schema(&older, "own/slice", "1.1.0"), named, "an older line goes");
         assert_eq!(name_schema(&named, "own/slice", "1.1.0"), named, "named again: the same");
-        assert!(
-            name_schema(b"", "own/slice", "1.1.0").is_empty(),
-            "sed 1i leaves an empty file empty"
-        );
     }
 
     #[test]
