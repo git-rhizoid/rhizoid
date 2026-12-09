@@ -7,7 +7,7 @@ TOOLS := $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/rhizoid/tools/$(shell cat bin/in
 export PATH := $(TOOLS)/mold:$(PATH)
 # rhizoid follow is compared with ideal-knowledge-base's bin/follow.sh at a release, not main: this line is the pin,
 # moved by rhizoid-bump as a [[tool]] edge (decision 2026-12-03-ci-pins-idealkb)
-IDEALKB_VERSION := 0.36.1
+IDEALKB_VERSION := 0.36.2
 IDEALKB := $(TOOLS)/idealkb-v$(IDEALKB_VERSION)
 
 .PHONY: land-check
