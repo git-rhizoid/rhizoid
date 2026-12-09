@@ -16,7 +16,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// A repository of the graph whose branches are assembled into tags.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Integration {
     /// The repository, its clone under the root (where `[clones]` says, else `owner/repo`).
@@ -42,7 +42,7 @@ fn default_release_prefix() -> String {
 }
 
 /// The names a repository's branches and tags may have, beside its release tags.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scheme {
     /// The branch names.

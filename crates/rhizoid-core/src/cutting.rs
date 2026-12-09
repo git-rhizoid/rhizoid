@@ -767,14 +767,15 @@ pub fn carry_out(
             Step::Record { record } => {
                 let text = std::fs::read_to_string(doing.graph_file)
                     .map_err(|e| PortError(format!("{}: {e}", doing.graph_file.display())))?;
-                let written = record_fork(&text, record).map_err(PortError)?;
+                // the graph rhizoid writes names its schema, at this release, on its first line
+                let written = crate::graph::named(&record_fork(&text, record).map_err(PortError)?);
                 std::fs::write(doing.graph_file, written)
                     .map_err(|e| PortError(format!("{}: {e}", doing.graph_file.display())))?;
             }
             Step::Drop { fork } => {
                 let text = std::fs::read_to_string(doing.graph_file)
                     .map_err(|e| PortError(format!("{}: {e}", doing.graph_file.display())))?;
-                let written = drop_fork(&text, fork).map_err(PortError)?;
+                let written = crate::graph::named(&drop_fork(&text, fork).map_err(PortError)?);
                 std::fs::write(doing.graph_file, written)
                     .map_err(|e| PortError(format!("{}: {e}", doing.graph_file.display())))?;
             }

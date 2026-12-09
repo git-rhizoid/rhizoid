@@ -43,7 +43,7 @@ pub struct ModuleMetadata {
 }
 
 /// This file's own JSON Schema, for editor tooling.
-pub fn json_schema() -> schemars::schema::RootSchema {
+pub fn json_schema() -> schemars::Schema {
     schemars::schema_for!(ModuleMetadata)
 }
 

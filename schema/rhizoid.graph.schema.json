@@ -1,0 +1,655 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "rhizoid.graph.toml",
+  "description": "The whole graph: the revision every clone is read at, where clones differ from their names, and the edges by kind.",
+  "type": "object",
+  "properties": {
+    "bump": {
+      "description": "How `bump now` finishes what it moved.",
+      "allOf": [
+        {
+          "$ref": "#/definitions/BumpSettings"
+        }
+      ]
+    },
+    "clones": {
+      "description": "Where a clone lives under the root when it is not `owner/repo`.",
+      "type": "object",
+      "additionalProperties": false,
+      "default": {},
+      "patternProperties": {
+        "^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$": {
+          "type": "string"
+        }
+      }
+    },
+    "fork": {
+      "description": "Forks whose tracking branch should be their upstream's head.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Fork"
+      }
+    },
+    "fork_org": {
+      "description": "The GitHub org or user a new cutting is forked into when `add` names none.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "default": null
+    },
+    "integration": {
+      "description": "Repositories whose branches are assembled into tags: their names, topics, and what assemble made.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Integration"
+      }
+    },
+    "layer": {
+      "description": "Device layers: a source pinned by a release, whose contract has one reader.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Layer"
+      }
+    },
+    "pins": {
+      "description": "Tables of pins the graph covers whole: every key an edge, or named unpinned with a why.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PinTable"
+      }
+    },
+    "reference": {
+      "description": "Sources kept as they were at a build, by an exact commit, under a local tag: read, never moved or built on.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Reference"
+      }
+    },
+    "rev": {
+      "description": "The revision each clone is read at (`origin/main`).",
+      "allOf": [
+        {
+          "$ref": "#/definitions/Rev"
+        }
+      ]
+    },
+    "slice": {
+      "description": "Sources that give files to followers by a pin file.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Slice"
+      }
+    },
+    "tool": {
+      "description": "Tools pinned at a release of their source.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Tool"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "BumpSettings": {
+      "description": "The graph's `[bump]` table.",
+      "type": "object",
+      "properties": {
+        "land": {
+          "description": "The command that lands a pushed bump branch through the follower's checks (argv, run in the bump's worktree on\nits branch, once its pull request is open), for `bump now --land`: `[\"land\"]`.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Fork": {
+      "description": "A fork and the upstream its tracking branch should equal.",
+      "type": "object",
+      "properties": {
+        "added": {
+          "description": "For a cutting, how it came to rhizoid: `\"add\"` (forked by rhizoid) or `\"import\"` (a fork adopted).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "branch": {
+          "description": "The fork's tracking branch (its HEAD when none).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cut_tags": {
+          "description": "For a one-branch cutting consumed by its releases (a Cargo git tag): the prefix of the upstream's release tags\n(`lpoco-v`). `update ... now` then tags the patch tip RELEASE-cut.N when it moved since its newest cut tag.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fork": {
+          "description": "The fork.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Remote"
+            }
+          ]
+        },
+        "patches": {
+          "description": "For a cutting, where its changes live: one branch (`rhizoid/patch` when the cutting names none) or\n`\"integration\"`, the topic branches the repository's `[[integration]]` edge assembles.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "tracks": {
+          "description": "For an integration cutting, whose releases its topics are on (`torvalds/linux`): what it tracks, in place\nof a branch.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "upstream": {
+          "description": "Where it came from.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Remote"
+            }
+          ]
+        },
+        "upstream_branch": {
+          "description": "The upstream's branch (its HEAD when none).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fork",
+        "upstream"
+      ]
+    },
+    "Integration": {
+      "description": "A repository of the graph whose branches are assembled into tags.",
+      "type": "object",
+      "properties": {
+        "assembled": {
+          "description": "The name of the tags assemble makes here: a tag of that shape without a recipe was made by hand.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Pattern"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "release_prefix": {
+          "description": "What an upstream release tag starts with, followed by a digit (`v`: `v6.18`, `v6.18-rc3`).",
+          "type": "string",
+          "default": "v"
+        },
+        "releases": {
+          "description": "Where releases come from (`torvalds/linux`, a URL): its tags are read with `git ls-remote`, which costs no\nobjects. With none, a topic's base against the newest release is not known yet.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Remote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repo": {
+          "description": "The repository, its clone under the root (where `[clones]` says, else `owner/repo`).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "scheme": {
+          "description": "The names branches and tags may have; with none, names are not checked.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Scheme"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "topics": {
+          "description": "The branches lists merge: each on the newest release, or on what a `BASE` placeholder says, and equal to\n`origin`'s. With none, neither is checked.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Pattern"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repo"
+      ]
+    },
+    "Layer": {
+      "description": "A layer a repository pins by a release of a source, whose contract has one home: the owner, which gives it and reads it.",
+      "type": "object",
+      "properties": {
+        "default_source": {
+          "description": "The source when the pin names none.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "file": {
+          "description": "The follower's file that carries the part.",
+          "type": "string",
+          "default": "tables.toml"
+        },
+        "followers": {
+          "description": "The repositories that follow.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RepoName"
+          }
+        },
+        "marker": {
+          "description": "The marker around the layer's part, in the owner's file and in each follower's.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Marker"
+            }
+          ]
+        },
+        "owner": {
+          "description": "The repository that gives the layer and reads its contract: where a follower should pin it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "part": {
+          "description": "The owner's file that holds the layer's part.",
+          "type": "string"
+        },
+        "pin": {
+          "description": "The follower's pin file (`source`, `version` or `template`).",
+          "type": "string"
+        },
+        "tag_prefix": {
+          "description": "What a release tag of the owner starts with.",
+          "type": "string",
+          "default": "v"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "pin",
+        "default_source",
+        "owner",
+        "part",
+        "marker",
+        "followers"
+      ]
+    },
+    "Listing": {
+      "description": "A file of the source listing the repositories whose pin a job moves.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The file, one repository name per line.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The repository that holds the list.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "file"
+      ]
+    },
+    "Marker": {
+      "description": "The word in `MARKER:begin` and `MARKER:end` lines: not empty, or every line would begin a part.",
+      "type": "string"
+    },
+    "Pattern": {
+      "type": "string"
+    },
+    "PinTable": {
+      "description": "A follower's table of pins, covered whole (decision 2026-11-23-every-pin-one-pushed-mover (3)): each key is a\n`[[tool]]` edge's, or named in `unpinned` with why it is not pinned - a key that is neither is a pin no mover\nmoves.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The file (TOML).",
+          "type": "string"
+        },
+        "follower": {
+          "description": "The repository whose file it is.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "git_only": {
+          "description": "Only the entries that name a `git` source count (a Cargo.toml's git dependencies).",
+          "type": "boolean",
+          "default": false
+        },
+        "table": {
+          "description": "The table's dotted path in it (`tools`, `dependencies`).",
+          "type": "string"
+        },
+        "unpinned": {
+          "description": "The keys that are not pinned, each with why (`land = \"pins a git rev\"`).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "follower",
+        "file",
+        "table"
+      ]
+    },
+    "Reference": {
+      "description": "A source kept as it was at a build (decision 2026-11-23-reference-edge): a vendor kernel, busybox, an AOSP piece -\nany repository, any source. Its local tag must peel to `commit`; `status --fetch` makes a missing tag from `url` and\n`ref`, and never moves one. No pin and no fork: bump, update and send-back never read it, and assemble refuses it\nas a base or an entry.",
+      "type": "object",
+      "properties": {
+        "commit": {
+          "description": "The exact commit: the check.",
+          "type": "string"
+        },
+        "depth": {
+          "description": "Fetch only this many commits of history.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "default": null,
+          "minimum": 0
+        },
+        "name": {
+          "description": "What it is, in a word or two (`android-walleye`).",
+          "type": "string"
+        },
+        "ref": {
+          "description": "The upstream tag or branch at the build.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The clone it lives in (a `[clones]` key, or `owner/repo`).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "tag": {
+          "description": "The local tag that holds it (`reference/android-walleye/BUILD`).",
+          "type": "string"
+        },
+        "url": {
+          "description": "Where it comes from.",
+          "type": "string"
+        },
+        "why": {
+          "description": "Why it is kept.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "name",
+        "url",
+        "ref",
+        "commit",
+        "tag",
+        "why"
+      ]
+    },
+    "Remote": {
+      "description": "Where a git remote is: a GitHub `owner/repo`, or any URL or path git can ask.",
+      "type": "string"
+    },
+    "RepoName": {
+      "description": "A repository as GitHub names it: `owner/repo`, nothing else.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$"
+    },
+    "Rev": {
+      "description": "A git revision as the graph names it (`origin/main`): something `git rev-parse` reads, never an option.",
+      "type": "string"
+    },
+    "Scheme": {
+      "description": "The names a repository's branches and tags may have, beside its release tags.",
+      "type": "object",
+      "properties": {
+        "branches": {
+          "description": "The branch names.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Pattern"
+          }
+        },
+        "tags": {
+          "description": "The tag names, beside the release tags.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Pattern"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Slice": {
+      "description": "A source whose files its followers take by a pin file (idealkb's way): the pin names a release,\n`own` the files the follower keeps for itself, and one file carries a marked part of the source's.",
+      "type": "object",
+      "properties": {
+        "followers": {
+          "description": "The repositories that follow.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RepoName"
+          }
+        },
+        "gate": {
+          "description": "A command a bump must pass before it is committed (argv, run in the follower's worktree once laid).",
+          "type": [
+            "array",
+            "null"
+          ],
+          "default": null,
+          "items": {
+            "type": "string"
+          }
+        },
+        "items": {
+          "description": "The follower's file of upstream items, which say a changed own file is on its way up.",
+          "type": "string",
+          "default": "data/upstream_items.json"
+        },
+        "marker": {
+          "description": "The word in `MARKER:begin` and `MARKER:end` lines around the source's part of `part_file`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Marker"
+            }
+          ]
+        },
+        "moved_by": {
+          "description": "The one job that moves this edge's pins (decision 2026-11-23-every-pin-one-pushed-mover): `rhizoid bump`\nmoves only those naming `rhizoid-bump`, and lists the rest.",
+          "type": "string",
+          "default": "rhizoid-bump"
+        },
+        "own_key": {
+          "description": "The pin file's list of files the follower keeps as its own.",
+          "type": "string",
+          "default": "own"
+        },
+        "part_file": {
+          "description": "The file that holds a marked part.",
+          "type": "string",
+          "default": "tables.toml"
+        },
+        "pin": {
+          "description": "The follower's pin file (`version`, `own`).",
+          "type": "string"
+        },
+        "source": {
+          "description": "The repository that gives.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RepoName"
+            }
+          ]
+        },
+        "tag_prefix": {
+          "description": "What a release tag of the source starts with.",
+          "type": "string",
+          "default": "v"
+        },
+        "why_key": {
+          "description": "The pin file's table of why each own file is kept: a reason (the file is declared own), or\n`upstream:ITEM` (it is on its way up, as an upstream item would say).",
+          "type": "string",
+          "default": "why"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "pin",
+        "marker",
+        "followers"
+      ]
+    },
+    "Tool": {
+      "description": "A `[[tool]]` edge as it is written. Its schema says the fields and that a pin is read one way, `key` or `line`;\nwhat holds between the rest (`value` only with `key`, one `N` in `tag_suffix`, a gate that is not empty) rhizoid\nchecks when it reads the edge.",
+      "type": "object",
+      "properties": {
+        "also": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "followers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RepoName"
+          }
+        },
+        "gate": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listed_in": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/Listing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "moved_by": {
+          "type": "string",
+          "default": "rhizoid-bump"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pin": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/definitions/RepoName"
+        },
+        "tag_prefix": {
+          "type": "string"
+        },
+        "tag_suffix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "required": [
+            "line"
+          ]
+        }
+      ],
+      "required": [
+        "name",
+        "source",
+        "tag_prefix",
+        "pin",
+        "followers"
+      ]
+    }
+  }
+}

@@ -1,3 +1,4 @@
+#:schema https://raw.githubusercontent.com/git-rhizoid/rhizoid/v0.3.19/schema/rhizoid.graph.schema.json
 # An integration edge for `rhizoid status`, laid out as linux-phone-oco's kernel clone uses it - one example among
 # any. Every name is the graph's choice, not rhizoid's. Kept apart from linux-phone-oco.graph.toml, whose edges
 # tests/agree-with-graph-drift.sh compares one by one with the shell they replace.

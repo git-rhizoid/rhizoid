@@ -184,6 +184,51 @@ fn importing_with_an_integration_patch_side_records_it_and_writes_nothing_outwar
     assert_eq!(git(&w.fork, &["branch", "--list"]), "* master", "nothing pushed to the fork");
 }
 
+/// The graph's schema at this release, as the graph rhizoid writes names it on its first line.
+fn graph_schema_line() -> String {
+    format!(
+        "#:schema https://raw.githubusercontent.com/git-rhizoid/rhizoid/v{}/schema/rhizoid.graph.schema.json",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Each error a draft-07 validator finds in the TOML `text` against the committed schema the URL at this release
+/// names - this tree's, as `ideal-agent schemas` reads a URL into the repository it runs in.
+fn schema_errors(text: &str) -> Vec<String> {
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/rhizoid.graph.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let instance: serde_json::Value = toml::from_str(text).unwrap();
+    let validator = jsonschema::draft7::new(&schema).unwrap();
+    validator.iter_errors(&instance).map(|e| format!("{} at {}", e, e.instance_path())).collect()
+}
+
+#[test]
+fn the_graph_rhizoid_writes_names_its_schema_and_keeps_to_it() {
+    let w = world(Some("up/stream"));
+    w.graph(LINUX_LIKE);
+    let done = w.rhizoid(&["import", "acme/fork", "now", "--patches", "integration"]);
+    assert_eq!(done.status.code(), Some(0), "{done:?}");
+    let text = w.graph_text();
+    assert_eq!(text.lines().next(), Some(graph_schema_line().as_str()), "{text}");
+    assert_eq!(text.matches("#:schema").count(), 1, "{text}");
+    assert_eq!(schema_errors(&text), Vec::<String>::new(), "{text}");
+    // written again, by remove: one line still, the rest of the graph as remove leaves it
+    let gone = w.rhizoid(&["remove", "acme/fork", "now"]);
+    assert_eq!(gone.status.code(), Some(0), "{gone:?}");
+    let text = w.graph_text();
+    assert_eq!(text.lines().next(), Some(graph_schema_line().as_str()), "{text}");
+    assert_eq!(text.matches("#:schema").count(), 1, "{text}");
+    assert_eq!(schema_errors(&text), Vec::<String>::new(), "{text}");
+    // and a key the types do not know is what the validator refuses too
+    let wrong = format!("{text}\nrevv = \"x\"\n");
+    assert!(!schema_errors(&wrong).is_empty(), "the schema holds deny_unknown_fields");
+}
+
 #[test]
 fn an_integration_patch_side_needs_its_edge() {
     let w = world(Some("up/stream"));

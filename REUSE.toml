@@ -13,6 +13,7 @@ path = [
   "bin/**",
   "nix/**",
   "packaging/**",
+  "schema/**",
   ".github/**",
   ".cargo/**",
   ".claude/**",

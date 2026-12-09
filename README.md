@@ -507,6 +507,23 @@ sha256sum -c rhizoid-x86_64-unknown-linux-gnu.sha256 && install -m 755 rhizoid-x
 
 or from source: `cargo install --git https://github.com/git-rhizoid/rhizoid --tag vX.Y.Z rhizoid-cli`.
 
+## The files' schemas
+
+The graph file and the list file each have a draft-07 JSON Schema generated from the Rust types that read them
+(`schema/rhizoid.graph.schema.json`, `schema/rhizoid.lists.schema.json`; schemars through
+[schema-from-types](https://github.com/grenudi/schema-from-types)). A test fails when a committed schema is not what
+the types generate; `UPDATE_SCHEMAS=1 cargo test` renews it, committed with the change to the types. A file names its
+schema on its first line, at the tag of a release, as raw GitHub serves it - an editor (Taplo, Even Better TOML) and
+`ideal-agent schemas` check the file against it:
+
+```toml
+#:schema https://raw.githubusercontent.com/git-rhizoid/rhizoid/vX.Y.Z/schema/rhizoid.graph.schema.json
+```
+
+Where rhizoid writes a graph (`import`, `add` and `remove` record a cutting in it), it writes that line naming its own
+release's schema, replacing one that names another, and keeps the rest of the file as it was. rhizoid writes no list
+file: each user owns its own, and names the schema itself (`examples/kernel-topics.toml` does).
+
 The rest of this README documents the devenv this project is built with - Nix + direnv giving a
 full Rust toolchain and an isolated, pre-configured VSCodium automatically, every time you `cd`
 into the directory.

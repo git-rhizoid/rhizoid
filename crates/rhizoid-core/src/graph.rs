@@ -5,14 +5,42 @@
 //! more: a name misspelled, a pin that reads two ways, a repository that is not `owner/repo` is refused
 //! here, not found out later in a check.
 
+use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
 
+/// Where the graph file's schema is in rhizoid's repository: generated from [`Graph`], held to it by a test.
+pub const SCHEMA_FILE: &str = "schema/rhizoid.graph.schema.json";
+
+/// The graph file's schema at this release's tag (`vX.Y.Z`), as raw GitHub serves it: what a graph rhizoid writes
+/// names on its first line.
+pub fn schema_url() -> String {
+    schema_from_types::raw_url(
+        env!("CARGO_PKG_REPOSITORY"),
+        &format!("v{}", env!("CARGO_PKG_VERSION")),
+        SCHEMA_FILE,
+    )
+}
+
+/// `text` with its first line naming the graph's schema at this release: a line naming another is replaced, the rest
+/// kept as it was.
+pub fn named(text: &str) -> String {
+    schema_from_types::named(schema_from_types::Format::Toml, text, &schema_url())
+        .expect("a TOML file takes a schema line")
+}
+
 /// A repository as GitHub names it: `owner/repo`, nothing else.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, serde::Serialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, serde::Serialize, JsonSchema,
+)]
 #[serde(try_from = "String")]
+#[schemars(extend("pattern" = REPO_NAME_PATTERN))]
 pub struct RepoName(String);
+
+/// What a repository name looks like, as [`RepoName`]'s `try_from` takes it: two parts of letters, digits, `-`, `_`
+/// and `.`, neither starting with `-` nor all dots - the schema says the first; the rest only rhizoid refuses.
+const REPO_NAME_PATTERN: &str = "^[A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_.][A-Za-z0-9_.-]*$";
 
 impl RepoName {
     /// The name as `owner/repo`.
@@ -48,7 +76,7 @@ impl fmt::Display for RepoName {
 }
 
 /// Where a git remote is: a GitHub `owner/repo`, or any URL or path git can ask.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 pub enum Remote {
     /// A repository on GitHub.
@@ -114,8 +142,9 @@ fn default_moved_by() -> String {
 }
 
 /// The whole graph: the revision every clone is read at, where clones differ from their names, and the edges by kind.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "rhizoid.graph.toml")]
 pub struct Graph {
     /// The revision each clone is read at (`origin/main`).
     #[serde(default = "default_rev")]
@@ -156,7 +185,7 @@ pub struct Graph {
 /// any repository, any source. Its local tag must peel to `commit`; `status --fetch` makes a missing tag from `url` and
 /// `ref`, and never moves one. No pin and no fork: bump, update and send-back never read it, and assemble refuses it
 /// as a base or an entry.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reference {
     /// The clone it lives in (a `[clones]` key, or `owner/repo`).
@@ -233,7 +262,7 @@ impl Reference {
 /// A follower's table of pins, covered whole (decision 2026-11-23-every-pin-one-pushed-mover (3)): each key is a
 /// `[[tool]]` edge's, or named in `unpinned` with why it is not pinned - a key that is neither is a pin no mover
 /// moves.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PinTable {
     /// The repository whose file it is.
@@ -258,7 +287,7 @@ impl PinTable {
 }
 
 /// The graph's `[bump]` table.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BumpSettings {
     /// The command that lands a pushed bump branch through the follower's checks (argv, run in the bump's worktree on
@@ -332,7 +361,7 @@ impl Graph {
 
 /// A source whose files its followers take by a pin file (idealkb's way): the pin names a release,
 /// `own` the files the follower keeps for itself, and one file carries a marked part of the source's.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Slice {
     /// The repository that gives.
@@ -369,7 +398,7 @@ pub struct Slice {
 }
 
 /// A layer a repository pins by a release of a source, whose contract has one home: the owner, which gives it and reads it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     /// The follower's pin file (`source`, `version` or `template`).
@@ -407,7 +436,7 @@ pub enum PinRead {
 }
 
 /// A file of the source listing the repositories whose pin a job moves.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Listing {
     /// The repository that holds the list.
@@ -416,8 +445,12 @@ pub struct Listing {
     pub file: String,
 }
 
-#[derive(Deserialize)]
+/// A `[[tool]]` edge as it is written. Its schema says the fields and that a pin is read one way, `key` or `line`;
+/// what holds between the rest (`value` only with `key`, one `N` in `tag_suffix`, a gate that is not empty) rhizoid
+/// checks when it reads the edge.
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = one_way_read)]
 struct RawTool {
     name: String,
     source: RepoName,
@@ -464,6 +497,24 @@ pub struct Tool {
     pub moved_by: String,
     /// The repositories that pin it.
     pub followers: Vec<RepoName>,
+}
+
+/// A pin is read one way: by `key` or by `line`, never both nor neither.
+fn one_way_read(schema: &mut schemars::Schema) {
+    schema.insert(
+        "oneOf".to_string(),
+        serde_json::json!([{ "required": ["key"] }, { "required": ["line"] }]),
+    );
+}
+
+/// A `[[tool]]` edge's schema is that of the fields it is written with; [`Tool`] is what they mean once checked.
+impl JsonSchema for Tool {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Tool".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        RawTool::json_schema(generator)
+    }
 }
 
 impl TryFrom<RawTool> for Tool {
@@ -552,7 +603,7 @@ fn key_path(key: &str) -> Result<Vec<String>, String> {
 }
 
 /// A fork and the upstream its tracking branch should equal.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Fork {
     /// The fork.
@@ -581,7 +632,7 @@ pub struct Fork {
 }
 
 /// A git revision as the graph names it (`origin/main`): something `git rev-parse` reads, never an option.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 pub struct Rev(String);
 
@@ -613,7 +664,7 @@ impl fmt::Display for Rev {
 }
 
 /// The word in `MARKER:begin` and `MARKER:end` lines: not empty, or every line would begin a part.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 pub struct Marker(String);
 
@@ -657,8 +708,40 @@ pub fn ref_name(s: &str) -> bool {
 }
 
 #[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    /// The canon's practice schema-from-the-types: the committed schema of the graph file is what [`Graph`]
+    /// generates (`UPDATE_SCHEMAS=1 cargo test` renews it).
+    #[test]
+    fn the_schema_of_the_graph_file_is_fresh() {
+        schema_from_types::hold::<Graph>(&format!("../../{SCHEMA_FILE}"));
+    }
+
+    #[test]
+    fn a_graph_named_once_keeps_one_line_naming_this_release() {
+        let url = schema_url();
+        assert!(
+            url.starts_with("https://raw.githubusercontent.com/git-rhizoid/rhizoid/v"),
+            "{url}"
+        );
+        assert!(url.ends_with("/schema/rhizoid.graph.schema.json"), "{url}");
+        let first = named("rev = \"origin/main\"\n");
+        assert_eq!(first, format!("#:schema {url}\nrev = \"origin/main\"\n"));
+        assert_eq!(named(&first), first, "named again: the same");
+        let old = "#:schema https://raw.githubusercontent.com/git-rhizoid/rhizoid/v0.0.1/x.json\nrev = \"a\"\n";
+        assert_eq!(
+            named(old),
+            format!("#:schema {url}\nrev = \"a\"\n"),
+            "an older release's line renewed"
+        );
+        assert!(Graph::parse(&first).is_ok(), "the line is a comment to TOML");
+    }
+}
+
+#[cfg(test)]
 mod ref_name_tests {
-    use super::ref_name;
+    use super::*;
 
     #[test]
     fn only_a_plain_ref_name_passes() {

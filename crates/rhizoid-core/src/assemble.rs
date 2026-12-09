@@ -77,8 +77,39 @@ pub enum State {
     Trying,
 }
 
-#[derive(Deserialize)]
+/// Where a list file's schema is in rhizoid's repository: generated from the types below, held to them by a test.
+pub const SCHEMA_FILE: &str = "schema/rhizoid.lists.schema.json";
+
+/// A list file's schema at this release's tag (`vX.Y.Z`), as raw GitHub serves it: what a list file names on its
+/// first line (`#:schema URL`).
+pub fn schema_url() -> String {
+    schema_from_types::raw_url(
+        env!("CARGO_PKG_REPOSITORY"),
+        &format!("v{}", env!("CARGO_PKG_VERSION")),
+        SCHEMA_FILE,
+    )
+}
+
+/// `device`, the name files written before call `name` (a serde alias, which schemars does not see): in the schema,
+/// deprecated, and never both.
+fn device_as_before(schema: &mut schemars::Schema) {
+    if let Some(serde_json::Value::Object(properties)) = schema.get_mut("properties") {
+        properties.insert(
+            "device".to_string(),
+            serde_json::json!({
+                "description": "What the file assembles for, as files written before name it: `name` now.",
+                "type": ["string", "null"],
+                "deprecated": true
+            }),
+        );
+    }
+    schema.insert("not".to_string(), serde_json::json!({ "required": ["name", "device"] }));
+}
+
+/// A list file as it is written: what [`Lists::parse`] reads, and the types its schema is generated from.
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "rhizoid.lists.toml", transform = device_as_before)]
 struct FileLists {
     #[serde(alias = "device")]
     name: Option<String>,
@@ -89,16 +120,18 @@ struct FileLists {
     lists: BTreeMap<String, FileList>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "List")]
 struct FileList {
     base: String,
     #[serde(default)]
     entries: Vec<FileEntry>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "Entry")]
 struct FileEntry {
     branch: String,
     #[serde(rename = "for")]
@@ -897,6 +930,13 @@ mod tests {
     }
 
     const ONE: &str = "[lists.ufs-off]\nbase = \"v6.18\"\n[[lists.ufs-off.entries]]\n";
+
+    /// The canon's practice schema-from-the-types: the committed schema of a list file is what its types generate
+    /// (`UPDATE_SCHEMAS=1 cargo test` renews it).
+    #[test]
+    fn the_schema_of_a_list_file_is_fresh() {
+        schema_from_types::hold::<FileLists>(&format!("../../{SCHEMA_FILE}"));
+    }
 
     #[test]
     fn a_list_reads_its_base_and_entries_in_order() {

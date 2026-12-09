@@ -1,3 +1,4 @@
+#:schema https://raw.githubusercontent.com/git-rhizoid/rhizoid/v0.3.19/schema/rhizoid.lists.schema.json
 # A list file for `rhizoid assemble`, laid out as linux-phone-oco's kernel labs use it - one example among any.
 # rhizoid owns the format; each user owns its file. Every name below is the file's choice, not rhizoid's.
 
