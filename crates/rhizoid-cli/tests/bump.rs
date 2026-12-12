@@ -782,3 +782,105 @@ fn a_gate_that_says_more_than_a_body_holds_is_kept_whole_in_the_report_and_cut_i
     let shown = body.lines().filter(|l| l.starts_with("    test gate line ")).count();
     assert_eq!(left + shown, 20000, "every line shown or counted");
 }
+
+// A device.toml first lines: walleye's schema line is verbatim from linux-phone-oco/google-walleye-lab, 2026-12-13 (first line,
+// a comment after it); surya-lab has no schema line yet, so its shape (comments first) is the one it would take.
+const SCHEMA_URL: &str = "https://raw.githubusercontent.com/linux-phone-oco/lab-tools/lpoco-lab-v";
+const SCHEMA_TAIL: &str = "/manifest/device.schema.json";
+
+fn schema_line(version: &str) -> String {
+    format!("#:schema {SCHEMA_URL}{version}{SCHEMA_TAIL}")
+}
+
+fn walleye_device(version: &str) -> String {
+    format!(
+        "{}\n# ^ the lpoco-lab release this file follows: editors complete and check from its schema.\n[device]\ncodename = \"walleye\"\n",
+        schema_line(version)
+    )
+}
+
+fn surya_device(version: &str) -> String {
+    format!(
+        "# This device's manifest, read by linux-phone-oco/lab-tools (lpoco lab).\n# Secrets stay outside the repository.\n{}\n[device]\ncodename = \"surya\"\n",
+        schema_line(version)
+    )
+}
+
+/// lab-tools with two lpoco-lab releases and the two followers, one shape each, on a graph whose one edge is the
+/// schema line pin the docs graph would carry.
+fn schema_world() -> World {
+    let root = tempdir();
+    let tools = root.join("acme/lab-tools");
+    repo(&tools, &[("a", "1")], &["lpoco-lab-v0.60.0", "lpoco-v9.0.0"]);
+    repo(&tools, &[("a", "2")], &["lpoco-lab-v0.60.5"]);
+    let mut bare = PathBuf::new();
+    for (name, device) in [("walleye", walleye_device("0.60.0")), ("surya", surya_device("0.60.0"))]
+    {
+        let seed = root.join(format!("seed-{name}"));
+        // an older release written elsewhere, as walleye's test fixtures hold them, is not this pin's copy
+        let fixture = format!("{}\n", schema_line("0.55.16"));
+        repo(&seed, &[("device.toml", &device), ("tests/old.device.toml", &fixture)], &[]);
+        bare = root.join(format!("bare/{name}.git"));
+        let ok = Command::new("git")
+            .args(["clone", "-q", "--bare"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let ok = Command::new("git")
+            .args(["clone", "-q"])
+            .arg(&bare)
+            .arg(root.join(format!("acme/{name}")))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    let graph = root.join("graph.toml");
+    std::fs::write(
+        &graph,
+        format!(
+            r#"[[tool]]
+name = "lpoco-lab"
+source = "acme/lab-tools"
+tag_prefix = "lpoco-lab-v"
+pin = "device.toml"
+line = '#:schema {SCHEMA_URL}{{version}}{SCHEMA_TAIL}'
+followers = ["acme/walleye", "acme/surya"]
+"#
+        ),
+    )
+    .unwrap();
+    World { lab: root.join("acme/walleye"), root, bare, graph }
+}
+
+#[test]
+fn a_device_tomls_schema_line_is_a_pin_that_lists_behind_and_moves_with_the_release() {
+    let w = schema_world();
+    let list = w.bump(&[]);
+    assert_eq!(list.status.code(), Some(1), "{list:?}");
+    for pin in ["pin.1", "pin.2"] {
+        assert_eq!(value(&list, &format!("{pin}.name")).as_deref(), Some("lpoco-lab"));
+        assert_eq!(value(&list, &format!("{pin}.file")).as_deref(), Some("device.toml"));
+        assert_eq!(value(&list, &format!("{pin}.pinned")).as_deref(), Some("0.60.0"));
+        assert_eq!(value(&list, &format!("{pin}.latest")).as_deref(), Some("0.60.5"));
+        assert_eq!(value(&list, &format!("{pin}.state")).as_deref(), Some("behind"));
+    }
+
+    let out = w.bump(&["now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    for (pin, name, device) in
+        [("pin.1", "walleye", walleye_device("0.60.5")), ("pin.2", "surya", surya_device("0.60.5"))]
+    {
+        assert_eq!(value(&out, &format!("{pin}.state")).as_deref(), Some("bumped"), "{name}");
+        let repo = w.root.join("acme").join(name);
+        let branch = "rhizoid/bump/lpoco-lab-0.60.5";
+        assert_eq!(value(&out, &format!("{pin}.branch")).as_deref(), Some(branch));
+        assert_eq!(git(&repo, &["show", &format!("{branch}:device.toml")]), device.trim_end());
+        assert_eq!(git(&repo, &["diff", "--name-only", "origin/main", branch]), "device.toml");
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%s", branch]),
+            "chore(deps): lpoco-lab 0.60.0 -> 0.60.5"
+        );
+    }
+}
