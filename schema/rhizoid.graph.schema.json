@@ -611,6 +611,12 @@
         "pin": {
           "type": "string"
         },
+        "rev_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "source": {
           "$ref": "#/definitions/RepoName"
         },

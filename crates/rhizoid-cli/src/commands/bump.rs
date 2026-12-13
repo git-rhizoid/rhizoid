@@ -231,6 +231,10 @@ fn render(rows: &[Row], json: bool) -> String {
         put(k("file"), &r.pin.file);
         put(k("pinned"), r.pin.pinned.as_deref().unwrap_or("none"));
         put(k("latest"), &r.pin.latest);
+        if let Some(rev) = &r.pin.rev {
+            put(k("pinned_rev"), rev.pinned_rev.as_deref().unwrap_or("none"));
+            put(k("latest_rev"), &rev.latest_rev);
+        }
         put(k("state"), r.state);
         match &r.bump {
             Some(Bumped::Bumped { branch, pushed, pr, pr_error, landed, land_error }) => {

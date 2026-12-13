@@ -29,6 +29,7 @@ pub struct World {
     pub level: Option<Level>,
     no_main: BTreeSet<String>,
     reference_tags: BTreeMap<(String, String), String>,
+    tag_commits: BTreeMap<(String, String), String>,
 }
 
 impl World {
@@ -50,6 +51,10 @@ impl World {
     }
     pub fn reference_tag(&mut self, repo: &str, tag: &str, commit: &str) -> &mut Self {
         self.reference_tags.insert((repo.into(), tag.into()), commit.into());
+        self
+    }
+    pub fn tag_commit(&mut self, repo: &str, tag: &str, commit: &str) -> &mut Self {
+        self.tag_commits.insert((repo.into(), tag.into()), commit.into());
         self
     }
     pub fn tag(&mut self, repo: &str, tag: &str) -> &mut Self {
@@ -130,6 +135,12 @@ impl Repos for World {
     }
     fn tags(&self, repo: &RepoName) -> Result<Vec<String>, RepoError> {
         Ok(self.tags.get(repo.as_str()).map(|t| t.iter().cloned().collect()).unwrap_or_default())
+    }
+    fn tag_commit(&self, repo: &RepoName, tag: &str) -> Result<String, RepoError> {
+        self.tag_commits
+            .get(&(repo.to_string(), tag.to_string()))
+            .cloned()
+            .ok_or_else(|| RepoError::NoRev { repo: repo.to_string(), rev: tag.to_string() })
     }
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError> {
         self.heads

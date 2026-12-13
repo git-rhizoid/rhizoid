@@ -602,6 +602,8 @@ impl Cx<'_> {
                 })?,
             None => self.latest(&t.source, &t.tag_prefix)?,
         };
+        let commit = crate::pins::RevPin::read(t, follower, &text, &latest, self.repos)?;
+        let rev_behind = commit.as_ref().is_some_and(|r| !r.current());
         let mut one_place = None;
         if let Some(p) = &pinned {
             let copies = crate::pins::copies(t, follower, p, self.repos, rev)?;
@@ -637,12 +639,18 @@ impl Cx<'_> {
                     o.describe(&t.source)
                 ),
             ),
-            (Some(p), None) if p == latest => {
+            (Some(p), None) if p == latest && !rev_behind => {
                 edge(Check::ToolPin).current(format!("{} {p}", t.name))
             }
-            (Some(p), None) => {
-                edge(Check::ToolPin).behind(format!("pins {} {p}, latest {latest}", t.name))
-            }
+            (Some(p), None) => edge(Check::ToolPin).behind(format!(
+                "pins {} {p}, latest {latest}{}",
+                t.name,
+                commit.as_ref().filter(|r| !r.current()).map_or(String::new(), |r| format!(
+                    "; its rev is {}, the tag's commit {}",
+                    r.pinned_rev.as_deref().unwrap_or("not named"),
+                    r.latest_rev
+                ))
+            )),
             (None, None) => edge(Check::ToolPin)
                 .behind(format!("{} names no {} version; latest {latest}", t.pin, t.name)),
         });

@@ -4,19 +4,42 @@
 use crate::graph::{PinRead, RepoName, Tool};
 use crate::repos::RepoError;
 
+/// The value at a dotted key of a TOML table.
+fn at_path<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+    let mut v = table.get(&path[0]);
+    for k in &path[1..] {
+        v = v.and_then(|x| x.get(k));
+    }
+    v
+}
+
+fn parse_pin_file(tool: &Tool, follower: &RepoName, text: &str) -> Result<toml::Table, RepoError> {
+    text.parse::<toml::Table>()
+        .map_err(|e| RepoError::Failed(format!("{follower}: {} is not valid TOML: {e}", tool.pin)))
+}
+
+/// The commit a pin file names for `tool` at its `rev_key`; `None` when the edge has none or the file names none.
+pub fn read_rev(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<String>, RepoError> {
+    let Some(path) = &tool.rev_key else { return Ok(None) };
+    let table = parse_pin_file(tool, follower, text)?;
+    match at_path(&table, path) {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(RepoError::Failed(format!(
+            "{follower}: {}: `{}` is not a string",
+            tool.pin,
+            path.join(".")
+        ))),
+    }
+}
+
 /// The version a pin file names for `tool`: its key's value (the `value` template stripped) or its line's;
 /// `None` when the file names none.
 pub fn read_pin(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<String>, RepoError> {
     match &tool.read {
         PinRead::Key(path) => {
-            let table = text.parse::<toml::Table>().map_err(|e| {
-                RepoError::Failed(format!("{follower}: {} is not valid TOML: {e}", tool.pin))
-            })?;
-            let mut v = table.get(&path[0]);
-            for k in &path[1..] {
-                v = v.and_then(|x| x.get(k));
-            }
-            match v {
+            let table = parse_pin_file(tool, follower, text)?;
+            match at_path(&table, path) {
                 None => Ok(None),
                 Some(toml::Value::String(s)) => {
                     let (before, after) = &tool.value;
@@ -59,30 +82,7 @@ pub fn edit_pin(tool: &Tool, text: &str, old: &str, new: &str) -> Result<String,
         }
     };
     let edited = match &tool.read {
-        PinRead::Key(_) => {
-            // the value as TOML writes it, in either kind of quotes; it must appear once
-            let quoted = [format!("\"{from}\""), format!("'{from}'")];
-            let hits: Vec<usize> = text
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| quoted.iter().any(|q| code_part(l).contains(q.as_str())))
-                .map(|(i, _)| i)
-                .collect();
-            let [at] = hits.as_slice() else {
-                return Err(format!(
-                    "{} holds {from:?} {} times, not once: move it by hand",
-                    tool.pin,
-                    hits.len()
-                ));
-            };
-            replace_line(text, *at, |l| {
-                l.replacen(&quoted[0], &format!("\"{to}\""), 1).replacen(
-                    &quoted[1],
-                    &format!("'{to}'"),
-                    1,
-                )
-            })
-        }
+        PinRead::Key(_) => replace_quoted(&tool.pin, text, &from, &to)?,
         PinRead::Line { .. } => {
             let hits: Vec<usize> =
                 text.lines().enumerate().filter(|(_, l)| *l == from).map(|(i, _)| i).collect();
@@ -97,7 +97,11 @@ pub fn edit_pin(tool: &Tool, text: &str, old: &str, new: &str) -> Result<String,
         }
     };
     let read_back = matches!(read_pin(tool, &follower, &edited), Ok(Some(v)) if v == new);
-    if !read_back || !only_the_key_moved(tool, text, &edited, &to) {
+    let alone = match &tool.read {
+        PinRead::Key(path) => only_the_key_moved(path, text, &edited, &to),
+        PinRead::Line { .. } => true,
+    };
+    if !read_back || !alone {
         return Err(format!(
             "{}: the edit did not read back as {new} alone: move it by hand",
             tool.pin
@@ -106,9 +110,42 @@ pub fn edit_pin(tool: &Tool, text: &str, old: &str, new: &str) -> Result<String,
     Ok(edited)
 }
 
-/// For a key pin, the edited file parses as the original with that one key set to `to`: nothing else moved.
-fn only_the_key_moved(tool: &Tool, original: &str, edited: &str, to: &str) -> bool {
-    let PinRead::Key(path) = &tool.read else { return true };
+/// The pin file's text with the commit at `tool`'s `rev_key` moved from `old` to `new`, as [`edit_pin`] moves the
+/// version: only that value changes, and the edit is read back before it is given.
+pub fn edit_rev(tool: &Tool, text: &str, old: &str, new: &str) -> Result<String, String> {
+    let Some(path) = &tool.rev_key else { return Ok(text.to_string()) };
+    let edited = replace_quoted(&tool.pin, text, old, new)?;
+    if !only_the_key_moved(path, text, &edited, new) {
+        return Err(format!(
+            "{}: the edit did not read back as {new} alone: move it by hand",
+            tool.pin
+        ));
+    }
+    Ok(edited)
+}
+
+/// `text` with the quoted TOML value `from` (in either kind of quotes) replaced by `to`; it must appear once.
+fn replace_quoted(pin: &str, text: &str, from: &str, to: &str) -> Result<String, String> {
+    let quoted = [format!("\"{from}\""), format!("'{from}'")];
+    let hits: Vec<usize> = text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| quoted.iter().any(|q| code_part(l).contains(q.as_str())))
+        .map(|(i, _)| i)
+        .collect();
+    let [at] = hits.as_slice() else {
+        return Err(format!(
+            "{pin} holds {from:?} {} times, not once: move it by hand",
+            hits.len()
+        ));
+    };
+    Ok(replace_line(text, *at, |l| {
+        l.replacen(&quoted[0], &format!("\"{to}\""), 1).replacen(&quoted[1], &format!("'{to}'"), 1)
+    }))
+}
+
+/// The edited file parses as the original with the key at `path` set to `to`: nothing else moved.
+fn only_the_key_moved(path: &[String], original: &str, edited: &str, to: &str) -> bool {
     let (Ok(mut want), Ok(got)) = (original.parse::<toml::Table>(), edited.parse::<toml::Table>())
     else {
         return false;
@@ -183,6 +220,10 @@ pub struct Pin {
     pub pinned: Option<String>,
     /// The newest release of its source.
     pub latest: String,
+    /// For a tool whose edge names a `rev_key`: the commit its file holds and the commit the newest release's tag
+    /// peels to. The pin is current only when both the release and the commit are.
+    #[serde(flatten)]
+    pub rev: Option<RevPin>,
     /// The one job that moves it, as its edge names it.
     pub moved_by: String,
     /// For a tool pin: each other place (`FILE:LINE`) its tag name is written, outside its pin file and its `also`
@@ -197,10 +238,45 @@ pub struct Pin {
     pub slice: Option<usize>,
 }
 
+/// The commit of a pin that holds one beside its version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RevPin {
+    /// The commit the file names (`None`: it names none).
+    pub pinned_rev: Option<String>,
+    /// The commit the newest release's tag peels to.
+    pub latest_rev: String,
+}
+
+impl RevPin {
+    /// The commit `tool`'s pin file names beside its version, and the one `latest`'s tag peels to in its source;
+    /// `None` for an edge without a `rev_key`.
+    pub fn read(
+        tool: &Tool,
+        follower: &RepoName,
+        text: &str,
+        latest: &str,
+        repos: &dyn crate::Repos,
+    ) -> Result<Option<RevPin>, RepoError> {
+        if tool.rev_key.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(RevPin {
+            pinned_rev: read_rev(tool, follower, text)?,
+            latest_rev: repos.tag_commit(&tool.source, &format!("{}{latest}", tool.tag_prefix))?,
+        }))
+    }
+
+    /// Whether the file names the commit the newest tag peels to.
+    pub fn current(&self) -> bool {
+        self.pinned_rev.as_deref() == Some(self.latest_rev.as_str())
+    }
+}
+
 impl Pin {
-    /// Whether it names the newest release.
+    /// Whether it names the newest release, and the commit under its tag when it holds one.
     pub fn current(&self) -> bool {
         self.pinned.as_deref() == Some(self.latest.as_str())
+            && self.rev.as_ref().map_or(true, RevPin::current)
     }
 
     /// Whether `rhizoid bump` is the one that moves it.
@@ -326,6 +402,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 Some(p) => copies(t, f, p, repos, rev)?,
                 None => Vec::new(),
             };
+            let rev = RevPin::read(t, f, &text, &newest, repos)?;
             pins.push(Pin {
                 follower: f.clone(),
                 kind: Kind::Tool,
@@ -333,6 +410,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 file: t.pin.clone(),
                 pinned,
                 copies,
+                rev,
                 latest: newest.clone(),
                 moved_by: t.moved_by.clone(),
                 tool: Some(i),
@@ -356,6 +434,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 latest: newest.clone(),
                 moved_by: s.moved_by.clone(),
                 copies: Vec::new(),
+                rev: None,
                 tool: None,
                 slice: Some(i),
             });
@@ -426,12 +505,43 @@ pub fn bump(
     at: &BumpAt,
 ) -> Result<Bumped, crate::PortError> {
     let old = pin.pinned.clone().unwrap_or_default();
-    let branch = format!("rhizoid/bump/{}-{}", tool.name, pin.latest);
+    // a pin whose version is current but whose commit is behind moves the commit alone, on a branch and under a
+    // title of its own: not the earlier bump's
+    let rev_only = pin.pinned.as_deref() == Some(pin.latest.as_str());
+    let (branch, message) = match (&pin.rev, rev_only) {
+        (Some(r), true) => (
+            format!("rhizoid/bump/{}-{}-rev", tool.name, pin.latest),
+            format!(
+                "chore(deps): {} {} rev {} -> {}",
+                tool.name,
+                pin.latest,
+                short(r.pinned_rev.as_deref().unwrap_or("none")),
+                short(&r.latest_rev)
+            ),
+        ),
+        _ => (
+            format!("rhizoid/bump/{}-{}", tool.name, pin.latest),
+            format!("chore(deps): {} {old} -> {}", tool.name, pin.latest),
+        ),
+    };
     on_branch(git, at, pin, &branch, |worktree| {
         let path = worktree.join(&pin.file);
         let io = |e: std::io::Error| crate::PortError(format!("{}: {e}", path.display()));
         let text = std::fs::read_to_string(&path).map_err(io)?;
-        let edited = match edit_pin(tool, &text, &old, &pin.latest) {
+        let moved_version = edit_pin(tool, &text, &old, &pin.latest);
+        let edited = match (moved_version, &pin.rev) {
+            (Ok(t), None) => Ok(t),
+            (Ok(t), Some(RevPin { pinned_rev: Some(from), latest_rev })) => {
+                edit_rev(tool, &t, from, latest_rev)
+            }
+            (Ok(_), Some(_)) => Err(format!(
+                "{} names no `{}` to move: write the commit there by hand",
+                tool.pin,
+                tool.rev_key.as_deref().unwrap_or_default().join(".")
+            )),
+            (Err(why), _) => Err(why),
+        };
+        let edited = match edited {
             Ok(t) => t,
             Err(why) => return Ok(Bumped::Refused { why }),
         };
@@ -439,7 +549,6 @@ pub fn bump(
         if let Some(out) = gated(cmd, tool.gate.as_deref(), worktree)? {
             let mut files = vec![pin.file.clone()];
             files.extend(tool.also.iter().filter(|f| worktree.join(f).exists()).cloned());
-            let message = format!("chore(deps): {} {old} -> {}", tool.name, pin.latest);
             let failed = Failed { gate: tool.gate.as_deref().unwrap_or_default(), out };
             return draft_gated(git, cmd, at, worktree, &branch, &files, &message, failed);
         }
@@ -459,9 +568,13 @@ pub fn bump(
         }
         let mut files = vec![pin.file.clone()];
         files.extend(tool.also.iter().filter(|f| worktree.join(f).exists()).cloned());
-        let message = format!("chore(deps): {} {old} -> {}", tool.name, pin.latest);
         commit_push_pr(git, cmd, at, worktree, &branch, &files, &message)
     })
+}
+
+/// A commit as its first eight characters, for a title.
+fn short(commit: &str) -> &str {
+    commit.get(..8).unwrap_or(commit)
 }
 
 /// Bump one slice pin to its source's newest release in the follower's clone: a branch from the graph's
@@ -901,6 +1014,31 @@ mod tests {
             moved.contains("tag = \"x-v2\"") && moved.contains("rev = \"x-v1\""),
             "only the key: {moved}"
         );
+    }
+
+    #[test]
+    fn a_rev_key_is_read_and_moved_beside_the_version() {
+        let t = tool(
+            "pin = \"lab.toml\"\nkey = \"tools.land.version\"\nrev_key = \"tools.land.rev\"\n",
+        );
+        let text = "[tools.land]\nrev = \"aaa111\"\nversion = \"0.3.122\" # tag v0.3.122\n";
+        assert_eq!(read_rev(&t, &name(), text).unwrap().as_deref(), Some("aaa111"));
+        let both =
+            edit_rev(&t, &edit_pin(&t, text, "0.3.122", "0.3.123").unwrap(), "aaa111", "bbb222")
+                .unwrap();
+        assert_eq!(both, "[tools.land]\nrev = \"bbb222\"\nversion = \"0.3.123\" # tag v0.3.122\n");
+        let twice = "[tools.land]\nrev = \"aaa111\"\n[x]\nr = \"aaa111\"\n";
+        assert!(edit_rev(&t, twice, "aaa111", "bbb222").unwrap_err().contains("2 times"));
+    }
+
+    #[test]
+    fn a_rev_key_goes_with_a_key_and_is_not_the_key() {
+        let edge = |extra: &str| {
+            Graph::parse(&format!("[[tool]]\nname = \"t\"\nsource = \"a/b\"\ntag_prefix = \"v\"\npin = \"p\"\nfollowers = []\n{extra}"))
+        };
+        assert!(edge("key = \"a.v\"\nrev_key = \"a.r\"\n").is_ok());
+        assert!(edge("line = \"v={version}\"\nrev_key = \"a.r\"\n").is_err());
+        assert!(edge("key = \"a.v\"\nrev_key = \"a.v\"\n").is_err());
     }
 
     #[test]

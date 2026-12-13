@@ -72,6 +72,9 @@ pub trait Repos {
     /// Every tag of the clone of `repo`.
     fn tags(&self, repo: &RepoName) -> Result<Vec<String>, RepoError>;
 
+    /// The commit `tag` of the clone of `repo` peels to (an annotated tag's object is not it).
+    fn tag_commit(&self, repo: &RepoName, tag: &str) -> Result<String, RepoError>;
+
     /// The commit a remote's branch (its HEAD when none) points at.
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError>;
 

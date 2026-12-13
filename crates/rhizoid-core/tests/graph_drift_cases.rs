@@ -276,6 +276,9 @@ fn a_clone_that_is_missing_stops_the_report() {
         fn tags(&self, r: &rhizoid_core::RepoName) -> Result<Vec<String>, RepoError> {
             Err(RepoError::NoClone(r.to_string()))
         }
+        fn tag_commit(&self, r: &rhizoid_core::RepoName, _: &str) -> Result<String, RepoError> {
+            Err(RepoError::NoClone(r.to_string()))
+        }
         fn head(
             &self,
             _: &rhizoid_core::graph::Remote,
@@ -749,6 +752,31 @@ fn a_deeper_key_covers_its_entry_and_a_missing_table_is_said() {
     let f = one(&fs, LAB_MACHINE, Check::PinCoverage);
     assert_eq!(f.verdict, Verdict::MovedByHand, "{f}");
     assert!(f.detail.contains("no such table"), "{f}");
+}
+
+#[test]
+fn a_tool_whose_commit_is_behind_is_behind_with_its_version_current() {
+    let edge = GRAPH.replace(
+        "key = \"tools.lpoco\"",
+        "key = \"tools.lpoco.version\"\nrev_key = \"tools.lpoco.rev\"",
+    );
+    let graph = rhizoid_core::Graph::parse(&format!("{edge}\n{LAB_TOOLS_TABLE}")).unwrap();
+    let mut w = World::current();
+    w.tag_commit(LAB_TOOLS, "lpoco-v0.17.1", "bbb222");
+    let mut pin = |commit: &str| {
+        w.put(
+            LAB_MACHINE,
+            MAIN,
+            "lab.toml",
+            &format!("[tools.lpoco]\nversion = \"0.17.1\"\nrev = \"{commit}\"\n"),
+        );
+        let fs = status(&graph, &w).unwrap();
+        one(&fs, LAB_MACHINE, Check::ToolPin).clone()
+    };
+    let behind = pin("aaa111");
+    assert_eq!(behind.verdict, Verdict::Behind, "{behind}");
+    assert!(behind.detail.contains("aaa111") && behind.detail.contains("bbb222"), "{behind}");
+    assert_eq!(pin("bbb222").verdict, Verdict::Current);
 }
 
 const SHA: &str = "1111111111111111111111111111111111111111";

@@ -361,6 +361,29 @@ moved_by = "rhizoid-bump"                  # the one job that moves this pin (th
 followers = ["linux-phone-oco/google-walleye-lab"]
 ```
 
+A tool pinned by a version and by the commit under the same tag (lab-machine's `[tools.land]`: `rev` and `version`
+of one annotated tag) names the second key as `rev_key`; `key` stays the version's:
+
+```toml
+[[tool]]
+name = "land"
+source = "grenudi/ideal-agent"
+tag_prefix = "v"
+pin = "lab.toml"
+key = "tools.land.version"
+rev_key = "tools.land.rev"                   # the commit the tag peels to (not the tag object), a string of the same file
+followers = ["grenudi/lab-machine"]
+```
+
+`status` and `bump` read both: the pin is behind when either differs from the newest tag and its commit, and `bump now`
+moves both in one commit (`pin.N.pinned_rev` and `pin.N.latest_rev` in the report). `rev_key` goes with `key`, never
+with `line`, and is not the `key`.
+The commit is compared as the exact string the tag peels to (a short or upper-case sha is always behind, and `bump now`
+writes the full commit). A pin file that names the version but no `rev_key` value is listed behind and `bump now`
+refuses it, naming the key: write the commit there once by hand. A commit the file holds twice is refused as a version
+held twice is. A pin whose version is current and whose commit is behind moves the commit alone, on
+`rhizoid/bump/NAME-VERSION-rev`.
+
 Its report is `pin.N.follower`, `pin.N.kind` (`tool` or `slice`), `pin.N.name`, `pin.N.file`, `pin.N.pinned`,
 `pin.N.latest`, `pin.N.state` (`current`, `behind`, `bumped`, `branch-exists`, `gated-out`, `refused`), and as it goes
 `pin.N.branch`, `pin.N.pushed`, `pin.N.pr`, `pin.N.gate.exit` and `pin.N.gate.output` (all of it: the key repeated, one line each, in order), `pin.N.why`,

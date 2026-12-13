@@ -884,3 +884,124 @@ fn a_device_tomls_schema_line_is_a_pin_that_lists_behind_and_moves_with_the_rele
         );
     }
 }
+
+/// A tool pinned by a commit and a version together, as lab-machine's `[tools.land]` is: both come from one annotated
+/// tag of the source, and `rev` is the commit under the tag, never the tag object.
+struct Landed {
+    w: World,
+    /// The commit each annotated tag peels to: v0.3.122's, then v0.3.123's.
+    commits: [String; 2],
+}
+
+fn landed(pinned_version: &str, pinned_rev: usize) -> Landed {
+    let root = tempdir();
+    let source = root.join("acme/ideal");
+    repo(&source, &[("a", "1")], &[]);
+    git(&source, &["tag", "-a", "-m", "release", "v0.3.122"]);
+    repo(&source, &[("a", "2")], &[]);
+    git(&source, &["tag", "-a", "-m", "release", "v0.3.123"]);
+    let commits =
+        ["v0.3.122", "v0.3.123"].map(|t| git(&source, &["rev-parse", &format!("{t}^{{commit}}")]));
+    let toml = format!(
+        "# the lab\n[tools.land]\ngit = \"https://example.org/ideal\"\npath = \"scripts/land\"\nrev = \"{}\"\nversion = \"{pinned_version}\"\n",
+        commits[pinned_rev]
+    );
+    let seed = root.join("seed");
+    repo(&seed, &[("lab.toml", &toml)], &[]);
+    let bare = root.join("bare/lab.git");
+    let ok =
+        Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&bare).status().unwrap();
+    assert!(ok.success());
+    let lab = root.join("acme/lab");
+    let ok = Command::new("git").args(["clone", "-q"]).arg(&bare).arg(&lab).status().unwrap();
+    assert!(ok.success());
+    let graph = root.join("graph.toml");
+    std::fs::write(
+        &graph,
+        r#"[[tool]]
+name = "land"
+source = "acme/ideal"
+tag_prefix = "v"
+pin = "lab.toml"
+key = "tools.land.version"
+rev_key = "tools.land.rev"
+followers = ["acme/lab"]
+"#,
+    )
+    .unwrap();
+    Landed { w: World { root, lab, bare, graph }, commits }
+}
+
+#[test]
+fn a_follower_whose_rev_and_version_are_at_an_older_tag_lists_as_behind() {
+    let l = landed("0.3.122", 0);
+    let out = l.w.bump(&[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(value(&out, "pin.1.pinned").as_deref(), Some("0.3.122"));
+    assert_eq!(value(&out, "pin.1.latest").as_deref(), Some("0.3.123"));
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("behind"));
+    assert_eq!(value(&out, "pin.1.pinned_rev").as_deref(), Some(l.commits[0].as_str()));
+    assert_eq!(value(&out, "pin.1.latest_rev").as_deref(), Some(l.commits[1].as_str()));
+}
+
+#[test]
+fn a_version_at_the_latest_tag_with_its_rev_behind_is_still_behind() {
+    let l = landed("0.3.123", 0);
+    let out = l.w.bump(&[]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("behind"), "{out:?}");
+    let current = landed("0.3.123", 1);
+    let out = current.w.bump(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("current"));
+}
+
+#[test]
+fn now_moves_the_rev_and_the_version_in_one_commit_to_the_commit_under_the_tag() {
+    let l = landed("0.3.122", 0);
+    let out = l.w.bump(&["now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"));
+    let branch = "rhizoid/bump/land-0.3.123";
+    assert_eq!(value(&out, "pin.1.branch").as_deref(), Some(branch));
+    let tag_object = git(&l.w.root.join("acme/ideal"), &["rev-parse", "v0.3.123"]);
+    assert_ne!(tag_object, l.commits[1], "an annotated tag is an object of its own");
+    assert_eq!(
+        git(&l.w.lab, &["show", &format!("{branch}:lab.toml")]),
+        format!(
+            "# the lab\n[tools.land]\ngit = \"https://example.org/ideal\"\npath = \"scripts/land\"\nrev = \"{}\"\nversion = \"0.3.123\"",
+            l.commits[1]
+        )
+    );
+    assert_eq!(git(&l.w.lab, &["rev-list", "--count", &format!("origin/main..{branch}")]), "1");
+    assert_eq!(
+        git(&l.w.lab, &["log", "-1", "--format=%s", branch]),
+        "chore(deps): land 0.3.122 -> 0.3.123"
+    );
+    assert!(l.w.bare.exists());
+}
+
+#[test]
+fn a_rev_behind_a_current_version_moves_alone_on_a_branch_of_its_own() {
+    let l = landed("0.3.123", 0);
+    let out = l.w.bump(&["now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let branch = "rhizoid/bump/land-0.3.123-rev";
+    assert_eq!(value(&out, "pin.1.branch").as_deref(), Some(branch), "{out:?}");
+    assert!(git(&l.w.lab, &["show", &format!("{branch}:lab.toml")]).contains(&l.commits[1]));
+    assert_eq!(
+        git(&l.w.lab, &["log", "-1", "--format=%s", branch]),
+        format!("chore(deps): land 0.3.123 rev {} -> {}", &l.commits[0][..8], &l.commits[1][..8])
+    );
+}
+
+#[test]
+fn a_pin_file_naming_no_rev_is_left_to_a_hand_saying_which_key() {
+    let l = landed("0.3.122", 0);
+    std::fs::write(l.w.lab.join("lab.toml"), "[tools.land]\nversion = \"0.3.122\"\n").unwrap();
+    git(&l.w.lab, &["commit", "-q", "-am", "no rev"]);
+    git(&l.w.lab, &["push", "-q", "origin", "main"]);
+    git(&l.w.lab, &["fetch", "-q"]);
+    let out = l.w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
+    assert!(value(&out, "pin.1.why").unwrap().contains("`tools.land.rev`"), "{out:?}");
+}

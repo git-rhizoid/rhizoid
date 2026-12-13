@@ -457,6 +457,7 @@ struct RawTool {
     tag_prefix: String,
     pin: String,
     key: Option<String>,
+    rev_key: Option<String>,
     line: Option<String>,
     value: Option<String>,
     tag_suffix: Option<String>,
@@ -487,6 +488,9 @@ pub struct Tool {
     pub tag_suffix: Option<String>,
     /// What a `key` holds around the version (`lpoco-attended-v{version}` for a Cargo git tag): before and after.
     pub value: (String, String),
+    /// A second key of the same file that holds the commit the release's tag peels to (`tools.land.rev`): `status`
+    /// and `bump` read it with the version and move both in one commit.
+    pub rev_key: Option<Vec<String>>,
     /// A command a bump must pass before it is committed (argv, run in the follower's worktree): an attended pin's check.
     pub gate: Option<Vec<String>>,
     /// Files the gate may change, committed with the pin (a Cargo.lock that `cargo check` rewrites for a new tag).
@@ -543,6 +547,19 @@ impl TryFrom<RawTool> for Tool {
                 ))
             }
         };
+        let rev_key = match (&read, r.rev_key.as_deref()) {
+            (_, None) => None,
+            (PinRead::Key(k), Some(rk)) => {
+                let path = key_path(rk).map_err(|e| format!("tool {}: {e}", r.name))?;
+                if path == *k {
+                    return Err(format!("tool {}: `rev_key` is the `key` itself", r.name));
+                }
+                Some(path)
+            }
+            (PinRead::Line { .. }, Some(_)) => {
+                return Err(format!("tool {}: `rev_key` goes with `key`, not `line`", r.name))
+            }
+        };
         if let Some(s) = &r.tag_suffix {
             let fits = s.matches('N').count() == 1 && !s.starts_with('N');
             if !fits {
@@ -562,6 +579,7 @@ impl TryFrom<RawTool> for Tool {
             pin: r.pin,
             read,
             value,
+            rev_key,
             tag_suffix: r.tag_suffix,
             gate: r.gate,
             also: r.also,

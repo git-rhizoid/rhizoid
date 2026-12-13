@@ -223,6 +223,16 @@ impl Repos for GitRepos<'_> {
         Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect())
     }
 
+    fn tag_commit(&self, repo: &RepoName, tag: &str) -> Result<String, RepoError> {
+        let dir = self.clone_dir(repo)?;
+        let args = ["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}^{{commit}}")];
+        let out = git(&dir, &args)?;
+        if !out.status.success() {
+            return Err(RepoError::NoRev { repo: repo.to_string(), rev: tag.to_string() });
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError> {
         let reference = branch.map_or("HEAD".to_string(), |b| format!("refs/heads/{b}"));
         let out = plain(Command::new("git").args(["ls-remote", "--", &remote.url(), &reference]))?;
