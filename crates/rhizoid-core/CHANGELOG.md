@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.4.0](https://github.com/git-rhizoid/rhizoid/compare/v0.3.21...v0.4.0) - 2026-12-13
+
+### Added
+
+- *(bump)* a [[tool]] edge's rev_key moves the commit under the tag with the version ([#93](https://github.com/git-rhizoid/rhizoid/pull/93))
+
 ## [0.3.21](https://github.com/git-rhizoid/rhizoid/compare/v0.3.20...v0.3.21) - 2026-12-09
 
 ### Fixed
