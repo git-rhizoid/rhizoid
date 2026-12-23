@@ -376,6 +376,37 @@ fn a_slice_release_naming_a_path_outside_the_follower_is_not_laid() {
 }
 
 #[test]
+fn a_slice_release_removing_a_path_outside_the_follower_is_not_laid() {
+    let w = world(PASSING_GATE);
+    let outside = w.root.join("outside.txt");
+    std::fs::write(&outside, "someone else's\n").unwrap();
+    let generic = format!("#! remove = {}\nqueries/k.sql\n", outside.display());
+    repo(
+        &w.root.join("acme/kb"),
+        &[("generic", &generic), ("queries/k.sql", "-- k v3\n")],
+        &["v0.3.0"],
+    );
+    let out = w.bump(&["now", "--only", "acme/lab"]);
+    assert_eq!(value(&out, "pin.3.state").as_deref(), Some("refused"), "{out:?}");
+    assert!(value(&out, "pin.3.why").unwrap().contains("outside the follower"), "{out:?}");
+    assert!(outside.exists());
+}
+
+/// follow reads a line as the shell does: only ASCII space before `#` makes it a comment, so this one lists files.
+#[test]
+fn a_slice_release_hiding_a_path_behind_a_space_the_shell_does_not_know_is_not_laid() {
+    let w = world(PASSING_GATE);
+    repo(
+        &w.root.join("acme/kb"),
+        &[("generic", "queries/k.sql\n\u{a0}# ../escape.txt\n"), ("queries/k.sql", "-- k v3\n")],
+        &["v0.3.0"],
+    );
+    let out = w.bump(&["now", "--only", "acme/lab"]);
+    assert_eq!(value(&out, "pin.3.state").as_deref(), Some("refused"), "{out:?}");
+    assert!(value(&out, "pin.3.why").unwrap().contains("outside the follower"), "{out:?}");
+}
+
+#[test]
 fn a_cuttings_pin_moves_to_its_newest_cut_never_to_a_plain_upstream_tag() {
     let w = world(PASSING_GATE);
     git(&w.root.join("acme/tools"), &["tag", "lpoco-v1.0.0-cut.3"]);

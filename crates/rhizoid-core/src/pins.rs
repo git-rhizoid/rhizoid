@@ -791,15 +791,13 @@ pub fn bump_slice(
     )
     .into_owned();
     let escapes = |p: &str| p.starts_with('/') || p.split('/').any(|part| part == "..");
-    let named: Vec<&str> = generic
+    // the pin file and the folder served from, then what follow lays and deletes, read as follow reads them
+    let headers = generic
         .lines()
-        .flat_map(|l| match l.strip_prefix("#! pin = ").or_else(|| l.strip_prefix("#! from = ")) {
-            Some(v) => vec![v],
-            None if l.trim_start().starts_with('#') => vec![],
-            None => l.split_whitespace().collect(),
-        })
-        .collect();
-    if let Some(bad) = named.iter().find(|p| escapes(p)) {
+        .filter_map(|l| l.strip_prefix("#! pin = ").or_else(|| l.strip_prefix("#! from = ")));
+    let mut named =
+        headers.chain(crate::follow::listed(&generic)).chain(crate::follow::removals(&generic));
+    if let Some(bad) = named.find(|p| escapes(p)) {
         return Ok(Bumped::Refused {
             why: format!(
                 "{} {}'s generic names {bad}, outside the follower: not laid",

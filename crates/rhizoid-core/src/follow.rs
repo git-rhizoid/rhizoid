@@ -86,20 +86,10 @@ pub fn follow(
     let mut said = String::new();
     let mut complained = String::new();
     let mut drift = false;
-    // grep -vE '^[[:space:]]*(#|$)', then the shell's word split on space, tab and newline
-    let files: Vec<String> = raw_lines(&generic)
-        .filter(|l| {
-            let t = l.trim_start_matches(|c: char| c.is_ascii_whitespace());
-            !(t.is_empty() || t.starts_with('#'))
-        })
-        .flat_map(|l| {
-            l.split([' ', '\t']).filter(|w| !w.is_empty()).map(str::to_string).collect::<Vec<_>>()
-        })
-        .collect();
-    for f in files {
-        let here = base.join(&f);
+    for f in listed(&generic) {
+        let here = lands_in(root, base, f);
         let src_path = format!("{from}{f}");
-        if is_own(&f) {
+        if is_own(f) {
             if !old.is_empty() && !same(&at(&old, &src_path)?, &at(version, &src_path)?) {
                 said.push_str(&format!("{f}: the base's own; {who} {version} changed it - look at whether the base takes it:\n"));
                 // the shell writes the release's file before it diffs: one the release lacks ends it there
@@ -178,6 +168,23 @@ pub fn follow(
         }
     }
 
+    // a file the release no longer carries is deleted from the base, its own or not, and said; once it is gone nothing
+    // is said
+    for f in removals(&generic) {
+        let here = lands_in(root, base, f);
+        if !here.exists() {
+            continue;
+        }
+        // `rm -f` refuses a folder, and `set -e` ends the shell there
+        if here.is_dir() && !here.is_symlink() {
+            complained
+                .push_str(&format!("rm: cannot remove '{}': Is a directory\n", here.display()));
+            return Ok(Followed { said, complained, code: 1 });
+        }
+        std::fs::remove_file(&here).map_err(|e| io(e, &here))?;
+        said.push_str(&format!("{f}: removed - {who} {version} no longer carries it\n"));
+    }
+
     let source_name = if origin.is_empty() { who.clone() } else { origin.clone() };
     // the pin as it stands now: a generic file the release laid may be the pin itself
     let moved: Vec<u8> = match std::fs::read(&pin).ok() {
@@ -210,6 +217,37 @@ pub fn follow(
     let before = if old.is_empty() { "not followed before" } else { old.as_str() };
     said.push_str(&format!("{who} {version}: {before} -> {version}\n"));
     Ok(Followed { said, complained, code: if drift { 3 } else { 0 } })
+}
+
+/// Where file `f` is laid: under the base folder, except the install scripts - the repository's tooling, at its root
+/// `bin/` where `tad init` puts them. A name starting at `/` stays under that folder, as the shell's `"$bd/$f"` does.
+fn lands_in(root: &Path, base: &Path, f: &str) -> std::path::PathBuf {
+    let folder = match f {
+        "bin/install-ikb.sh" | "bin/install-tad.sh" => root,
+        _ => base,
+    };
+    folder.join(f.trim_start_matches('/'))
+}
+
+/// The files a source's `generic` lists: the words of each line that is neither empty nor a comment, as the shell
+/// reads it (`grep -vE '^[[:space:]]*(#|$)'`, then its word split) - space and `#` are ASCII's alone.
+pub(crate) fn listed(generic: &str) -> impl Iterator<Item = &str> {
+    raw_lines(generic)
+        .filter(|l| {
+            let t = l.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+            !(t.is_empty() || t.starts_with('#'))
+        })
+        .flat_map(words)
+}
+
+/// The files a source's `generic` says its release no longer carries: the words of its `#! remove = ` lines.
+pub(crate) fn removals(generic: &str) -> impl Iterator<Item = &str> {
+    raw_lines(generic).filter_map(|l| l.strip_prefix("#! remove = ")).flat_map(words)
+}
+
+/// A line's words as the shell splits them.
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    line.split([' ', '\t']).filter(|w| !w.is_empty())
 }
 
 /// The pin with its first line naming the schema of the release `version` of `origin` (`owner/repo`), as follow.sh

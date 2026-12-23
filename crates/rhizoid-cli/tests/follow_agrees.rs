@@ -236,6 +236,98 @@ fn scenarios() -> Vec<Scenario> {
             version: "0.2.0",
         },
     ];
+    // as follow.sh since idealkb 0.45: the install scripts at the repository root, and `#! remove = FILE`
+    let kb_tools = |generic2: &'static str| {
+        vec![
+            (
+                "0.1.0",
+                vec![
+                    ("generic", "queries/phone.sql\nbin/install-ikb.sh bin/install-tad.sh\n"),
+                    ("queries/phone.sql", "-- phone v1\n"),
+                    ("bin/install-ikb.sh", "# ikb v1\n"),
+                    ("bin/install-tad.sh", "# tad v1\n"),
+                ],
+            ),
+            (
+                "0.2.0",
+                vec![
+                    ("generic", generic2),
+                    ("bin/install-ikb.sh", "# ikb v2\n"),
+                    ("bin/install-tad.sh", "# tad v2\n"),
+                ],
+            ),
+        ]
+    };
+    let same_list = "queries/phone.sql\nbin/install-ikb.sh bin/install-tad.sh\n";
+    let folder_pin = "source = \"x/src\"\nversion = \"0.1.0\"\nown = []\n";
+    let tools = [
+        Scenario {
+            origin: None,
+            name: "a folder base: the install scripts laid at the repository root, a changed one said there",
+            releases: kb_tools(same_list),
+            base: vec![
+                ("tad.toml", "base = \"kb\"\n"),
+                ("kb/.keep", ""),
+                ("bin/install-tad.sh", "# the base's tad\n"),
+                ("idealkb.toml", folder_pin),
+            ],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: None,
+            name: "a folder base: an own install script is diffed at the repository root",
+            releases: kb_tools(same_list),
+            base: vec![
+                ("tad.toml", "base = \"kb\"\n"),
+                ("kb/.keep", ""),
+                ("bin/install-ikb.sh", "# the base's ikb\n"),
+                ("idealkb.toml", "version = \"0.1.0\"\nown = [\"bin/install-ikb.sh\"]\n"),
+            ],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: None,
+            name: "removed files are deleted and said, an own one too, an install script at the root; one not there is silent",
+            releases: kb_tools("#! remove = bin/old.sh queries/old.sql\n#! remove = bin/install-tad.sh\n#! remove = never/there\nqueries/phone.sql\nbin/install-ikb.sh\n"),
+            base: vec![
+                ("tad.toml", "base = \"kb\"\n"),
+                ("kb/bin/old.sh", "old\n"),
+                ("kb/queries/old.sql", "-- the base's own\n"),
+                ("kb/bin/install-tad.sh", "# stays: not where it is laid\n"),
+                ("bin/install-tad.sh", "# tad v1\n"),
+                ("bin/old.sh", "stays: not in the base folder\n"),
+                ("idealkb.toml", "version = \"0.1.0\"\nown = [\"queries/old.sql\"]\n"),
+            ],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: None,
+            name: "a name written from the filesystem's root stays under the base, listed or removed",
+            releases: vec![(
+                "0.1.0",
+                vec![
+                    ("generic", "#! from = d\n#! remove = /bin/rhizoid-test-old.sh\n/q.sql\n"),
+                    ("d/q.sql", "-- q\n"),
+                ],
+            )],
+            base: vec![("bin/rhizoid-test-old.sh", "old\n")],
+            version: "0.1.0",
+        },
+        Scenario {
+            origin: None,
+            name: "removing a folder ends it as rm -f does, what was said kept, the pin not moved",
+            releases: kb_tools("#! remove = adir\nqueries/phone.sql\n"),
+            base: vec![("adir/.keep", ""), ("idealkb.toml", folder_pin)],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: None,
+            name: "a listed file the release lacks ends it before anything is removed",
+            releases: kb_tools("#! remove = bin/old.sh\nmissing.txt\n"),
+            base: vec![("bin/old.sh", "old\n"), ("idealkb.toml", folder_pin)],
+            version: "0.2.0",
+        },
+    ];
     // the scenarios other tests name by index come first
     let mut all = vec![
         Scenario {
@@ -412,6 +504,7 @@ fn scenarios() -> Vec<Scenario> {
         },
     ];
     all.extend(schema_lines);
+    all.extend(tools);
     all
 }
 
