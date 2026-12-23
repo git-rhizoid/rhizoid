@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.5.1](https://github.com/git-rhizoid/rhizoid/compare/v0.5.0...v0.5.1) - 2026-12-23
+
+### Fixed
+
+- *(follow)* as idealkb 0.45.1's follow.sh; the conformance pin moves to it ([#101](https://github.com/git-rhizoid/rhizoid/pull/101))
+
 ## [0.5.0](https://github.com/git-rhizoid/rhizoid/compare/v0.4.0...v0.5.0) - 2026-12-23
 
 ### Added
