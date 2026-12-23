@@ -84,6 +84,7 @@
           "type": "string"
         },
         "entries": {
+          "description": "Required, so a forgotten list of entries is not read as one that wants its base alone.",
           "type": "array",
           "items": {
             "$ref": "#/definitions/Entry"
@@ -92,7 +93,8 @@
       },
       "additionalProperties": false,
       "required": [
-        "base"
+        "base",
+        "entries"
       ]
     },
     "Pattern": {

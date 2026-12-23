@@ -477,12 +477,22 @@ impl<'a> Clone<'a> {
             i += 1;
         }
         let base = recipe.get("base").map_or("?", String::as_str);
-        if i == 1 {
+        // an empty list's recipe has no entry line at all, and its tag points at the base
+        let alone = !recipe.keys().any(|k| k.starts_with("entry."))
+            && recipe.get("base_sha").is_some_and(|sha| self.tags.get(tag) == Some(sha));
+        if i == 1 && alone {
+            self.finding(
+                Check::Recipe,
+                tag,
+                Verdict::Current,
+                format!("no entries on {base}: the base alone"),
+            )
+        } else if i == 1 {
             self.finding(
                 Check::Recipe,
                 tag,
                 Verdict::MovedByHand,
-                format!("{tag}'s recipe names no entry: not as rhizoid assemble writes one"),
+                format!("{tag}'s recipe names no entry and it is not at its base: not as rhizoid assemble writes one"),
             )
         } else if moved.is_empty() {
             self.finding(

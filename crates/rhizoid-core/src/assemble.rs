@@ -125,7 +125,7 @@ struct FileLists {
 #[schemars(rename = "List")]
 struct FileList {
     base: String,
-    #[serde(default)]
+    /// Required, so a forgotten list of entries is not read as one that wants its base alone.
     entries: Vec<FileEntry>,
 }
 
@@ -176,9 +176,6 @@ impl Lists {
 
 fn list_from(name: &str, list: FileList, allowed: &[Pattern]) -> Result<List, String> {
     name_part(&list.base, &format!("lists.{name}.base"))?;
-    if list.entries.is_empty() {
-        return Err(format!("list {name} has no entries"));
-    }
     let mut entries: Vec<Entry> = Vec::new();
     for e in list.entries {
         let at = format!("list {name}, entry {}", e.branch);
@@ -984,7 +981,12 @@ mod tests {
         assert!(parse("[lists.a]\nbase = \"v1/x\"\n[[lists.a.entries]]\nbranch = \"topic/a\"\nfor = \"x\"\nstate = \"trying\"\n")
             .unwrap_err()
             .contains("cannot be part of a tag name"));
-        assert!(parse("[lists.a]\nbase = \"v1\"\n").unwrap_err().contains("no entries"));
+        assert!(parse("[lists.a]\nbase = \"v1\"\n")
+            .unwrap_err()
+            .contains("missing field `entries`"));
+        assert!(parse("[lists.a]\nbase = \"v1\"\nentries = []\n").unwrap().lists["a"]
+            .entries
+            .is_empty());
         assert!(parse("").unwrap_err().contains("no list"));
     }
 

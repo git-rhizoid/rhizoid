@@ -153,6 +153,9 @@ test_run = "ci-2026-11-20"
 tested_commit = "29d92793b"         # a commit's sha (or a prefix of one): never HEAD, a branch or a tag, which move
 ```
 
+A list with `entries = []` is its base alone: the tag points at the base's commit and its recipe names no entry. A
+list without the `entries` key is refused.
+
 [`examples/kernel-topics.toml`](examples/kernel-topics.toml) is linux-phone-oco's kernel lists as one example. A
 branch is the local one, else `origin`'s (`entry.N.source=local|origin`); a local branch wins even when `origin`'s has
 moved on, and `rhizoid status` flags it (`branch-origin`). The name, the list name and the base must each fit in one

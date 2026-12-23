@@ -564,3 +564,36 @@ fn a_list_whose_base_or_entry_is_a_reference_tag_of_the_graph_is_refused() {
     let out = w.assemble(&["two", "--graph", graph.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "no reference in the list: {out:?}");
 }
+
+#[test]
+fn a_list_with_no_entries_is_its_base_alone() {
+    let w = world();
+    std::fs::write(&w.lists, "device = \"dev\"\n\n[lists.bare]\nbase = \"v1\"\nentries = []\n")
+        .unwrap();
+    let base_sha = git_out(&w.repo, &["rev-parse", "v1^{commit}"]);
+    let base_sha = base_sha.trim();
+
+    let first = w.assemble(&["bare", "--reproduces", base_sha]);
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(value(&first, "tag").as_deref(), Some("int/dev/bare/v1/1"));
+    assert_eq!(value(&first, "commit").as_deref(), Some(base_sha));
+    assert_eq!(value(&first, "reproduces").as_deref(), Some("equal"));
+    assert_eq!(
+        git_out(&w.repo, &["rev-parse", "int/dev/bare/v1/1^{tree}"]),
+        git_out(&w.repo, &["rev-parse", "v1^{tree}"])
+    );
+    assert_eq!(git_out(&w.repo, &["cat-file", "-t", "refs/tags/int/dev/bare/v1/1"]), "tag\n");
+    let message = git_out(&w.repo, &["tag", "-l", "--format=%(contents)", "int/dev/bare/v1/1"]);
+    assert!(message.contains(&format!("base_sha={base_sha}")), "{message}");
+    assert!(!message.contains("entry."), "{message}");
+    let worktree = PathBuf::from(value(&first, "worktree").unwrap());
+    assert_eq!(worktree, w.home().join("int-dev-bare-v1-1"));
+    assert!(worktree.join("a.txt").is_file());
+
+    let second = w.assemble(&["bare"]);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert_eq!(value(&second, "tag"), value(&first, "tag"));
+    assert_eq!(value(&second, "tag_sha"), value(&first, "tag_sha"));
+    assert_eq!(value(&second, "unchanged").as_deref(), Some("yes"));
+    assert_eq!(git_out(&w.repo, &["tag", "-l", "int/*"]).lines().count(), 1);
+}

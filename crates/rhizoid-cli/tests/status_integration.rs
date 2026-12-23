@@ -93,10 +93,14 @@ fn world() -> World {
 
 impl World {
     fn assemble(&self) -> Output {
+        self.assemble_list("two", LISTS)
+    }
+
+    fn assemble_list(&self, list: &str, text: &str) -> Output {
         let lists = self.root.join("topics.toml");
-        std::fs::write(&lists, LISTS).unwrap();
+        std::fs::write(&lists, text).unwrap();
         Command::new(bin())
-            .args(["assemble", "two", "--lists"])
+            .args(["assemble", list, "--lists"])
             .arg(&lists)
             .arg("--repo")
             .arg(&self.repo)
@@ -377,4 +381,32 @@ fn in_a_shallow_clone_a_release_it_was_never_given_is_not_known_yet() {
         of(&f, "topic-base"),
         ["not-known-yet: topic/a: the newest release, v1.2, is not in this shallow clone - whether topic/a is on it is not known yet"]
     );
+}
+
+#[test]
+fn a_base_alone_as_assemble_left_it_is_current() {
+    let w = world();
+    let bare = "device = \"dev\"\n\n[lists.bare]\nbase = \"v1.1\"\nentries = []\n";
+    let out = w.assemble_list("bare", bare);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let (code, f) = w.status();
+    assert_eq!(code, Some(0), "{f:#?}");
+    assert!(
+        of(&f, "recipe").contains(&"current: no entries on v1.1: the base alone".to_string()),
+        "{f:#?}"
+    );
+}
+
+#[test]
+fn a_recipe_with_no_entry_off_its_base_is_named() {
+    let w = world();
+    let base_sha = git(&w.repo, &["rev-parse", "v1.0^{commit}"]);
+    let message = format!(
+        "rhizoid assemble: dev/bare onto v1.0\n\nlist=bare\nbase=v1.0\nbase_sha={}\nn=1\n",
+        base_sha.trim()
+    );
+    git(&w.repo, &["tag", "-a", "-m", &message, "int/dev/bare/v1.0/1", "topic/a"]);
+    let (_, f) = w.status();
+    let wanted = "moved-by-hand: int/dev/bare/v1.0/1's recipe names no entry and it is not at its base: not as rhizoid assemble writes one";
+    assert!(of(&f, "recipe").contains(&wanted.to_string()), "{f:#?}");
 }
