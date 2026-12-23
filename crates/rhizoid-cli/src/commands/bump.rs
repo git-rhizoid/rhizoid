@@ -6,7 +6,7 @@
 
 use crate::git_cli::{GitCli, Programs};
 use crate::git_repos::GitRepos;
-use rhizoid_core::pins::{bump, bump_slice, plan, BumpAt, Bumped, Kind, Pin};
+use rhizoid_core::pins::{bump, bump_slice, plan, BumpAt, Bumped, Declared, Kind, Pin};
 use rhizoid_core::{Graph, Repos};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -159,7 +159,11 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
                 },
                 // refused for a standing reason status reports as drift (pin-copies, patched-to-worktree): status and patrol carry it, and a
                 // run that failed at nothing is no failure - an hourly unit stays green for a known finding
-                "refused" => ask.now && (!r.pin.copies.is_empty() || r.held),
+                "refused" => {
+                    let drift =
+                        !r.pin.copies.is_empty() || r.pin.declared.iter().any(Declared::missing);
+                    ask.now && (drift || r.held)
+                }
                 _ => false,
             }
     }))
@@ -219,6 +223,9 @@ fn render(rows: &[Row], json: bool) -> String {
         put(k("moved_by"), &r.pin.moved_by);
         if !r.pin.copies.is_empty() {
             put(k("copies"), &r.pin.copies.join(" "));
+        }
+        for declared in &r.pin.declared {
+            put(k("declared_copy"), &declared.to_string());
         }
         put(
             k("kind"),

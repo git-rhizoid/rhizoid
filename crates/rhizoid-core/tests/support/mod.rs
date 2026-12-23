@@ -151,6 +151,10 @@ impl Repos for World {
     fn level(&self, _: &Remote, _: &str, _: &str) -> Level {
         self.level.clone().unwrap_or_else(|| Level::Unknown("the fixture says nothing".into()))
     }
+    /// No fixture graph declares copies; globs are git's, held by rhizoid-cli's tests.
+    fn files(&self, _: &RepoName, _: &str, _: &str) -> Result<Vec<String>, RepoError> {
+        Ok(Vec::new())
+    }
     fn grep(
         &self,
         repo: &RepoName,

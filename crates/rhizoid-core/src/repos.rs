@@ -90,6 +90,9 @@ pub trait Repos {
         text: &str,
     ) -> Result<Vec<(String, u64, String)>, RepoError>;
 
+    /// The files of the clone of `repo` at `rev` the git glob `glob` matches (`*` within one folder, `**/` any depth).
+    fn files(&self, repo: &RepoName, rev: &str, glob: &str) -> Result<Vec<String>, RepoError>;
+
     /// Which of `paths` the clone of `repo` marks at `rev` with the git attribute `attr` (set, or given a value
     /// other than `false`), as its own .gitattributes say.
     fn marked(

@@ -1005,3 +1005,229 @@ fn a_pin_file_naming_no_rev_is_left_to_a_hand_saying_which_key() {
     assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
     assert!(value(&out, "pin.1.why").unwrap().contains("`tools.land.rev`"), "{out:?}");
 }
+
+/// surya's shape: a pin in device.toml, and the `#:schema` line of each part naming the same release's tag
+/// (the osfact line as surya-lab's parts/core.toml writes it, the source renamed).
+fn part(version: &str) -> String {
+    format!("#:schema https://raw.githubusercontent.com/acme/lab-tools/osfact-v{version}/osfact/schema/part.schema.json\nname = \"core\"\n")
+}
+
+fn device_pin(version: &str) -> String {
+    format!("[procedures.pack]\nosfact = \"{version}\"\n")
+}
+
+/// A follower of `acme/lab-tools` (releases 0.54.0, 0.55.0) holding the pin at `pin` and two parts at `parts`,
+/// plus `more` files; the edge declares the parts as copies.
+fn copies_world(pin: &str, parts: [&str; 2], more: &[(&str, &str)]) -> World {
+    let root = tempdir();
+    let tools = root.join("acme/lab-tools");
+    repo(&tools, &[("a", "1")], &["osfact-v0.54.0"]);
+    repo(&tools, &[("a", "2")], &["osfact-v0.55.0"]);
+    let device = device_pin(pin);
+    let [core, health] = parts.map(part);
+    let mut files = vec![
+        ("device.toml", device.as_str()),
+        ("parts/core.toml", core.as_str()),
+        ("parts/lab/health.toml", health.as_str()),
+    ];
+    files.extend_from_slice(more);
+    let seed = root.join("seed");
+    repo(&seed, &files, &[]);
+    let bare = root.join("bare/lab.git");
+    let ok =
+        Command::new("git").args(["clone", "-q", "--bare"]).arg(&seed).arg(&bare).status().unwrap();
+    assert!(ok.success());
+    let lab = root.join("acme/lab");
+    let ok = Command::new("git").args(["clone", "-q"]).arg(&bare).arg(&lab).status().unwrap();
+    assert!(ok.success());
+    let graph = root.join("graph.toml");
+    std::fs::write(
+        &graph,
+        r#"[[tool]]
+name = "osfact"
+source = "acme/lab-tools"
+tag_prefix = "osfact-v"
+pin = "device.toml"
+key = "procedures.pack.osfact"
+copies = [{ file = "parts/**/*.toml", line = '#:schema https://raw.githubusercontent.com/acme/lab-tools/osfact-v{version}/osfact/schema/part.schema.json' }]
+followers = ["acme/lab"]
+"#,
+    )
+    .unwrap();
+    World { root, lab, bare, graph }
+}
+
+fn status_report(w: &World) -> String {
+    let out = Command::new(bin())
+        .args(["status", "--graph"])
+        .arg(&w.graph)
+        .arg("--root")
+        .arg(&w.root)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn a_follower_with_copies_at_an_older_tag_lists_as_behind() {
+    // the pin is at the newest release; one copy is not: still behind
+    let w = copies_world("0.55.0", ["0.55.0", "0.54.0"], &[]);
+    let out = w.bump(&[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(value(&out, "pin.1.pinned").as_deref(), Some("0.55.0"));
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("behind"), "{out:?}");
+    assert_eq!(value(&out, "pin.1.declared_copy").as_deref(), Some("parts/core.toml:1 0.55.0"));
+    let report = status_report(&w);
+    assert!(
+        report.lines().any(|l| l.starts_with("behind ")
+            && l.contains("tool-pin: pins osfact 0.55.0")
+            && l.contains("parts/lab/health.toml:1 is 0.54.0")),
+        "{report}"
+    );
+
+    let current = copies_world("0.55.0", ["0.55.0", "0.55.0"], &[]);
+    let out = current.bump(&[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("current"), "{out:?}");
+}
+
+#[test]
+fn now_moves_the_pin_and_every_declared_copy_in_one_commit() {
+    let w = copies_world("0.54.0", ["0.54.0", "0.54.0"], &[]);
+    let out = w.bump(&["now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+    let branch = "rhizoid/bump/osfact-0.55.0";
+    assert_eq!(value(&out, "pin.1.branch").as_deref(), Some(branch));
+    assert_eq!(
+        git(&w.lab, &["show", &format!("{branch}:device.toml")]),
+        device_pin("0.55.0").trim_end()
+    );
+    for file in ["parts/core.toml", "parts/lab/health.toml"] {
+        assert_eq!(
+            git(&w.lab, &["show", &format!("{branch}:{file}")]),
+            part("0.55.0").trim_end(),
+            "{file}"
+        );
+    }
+    assert_eq!(git(&w.lab, &["rev-list", "--count", &format!("origin/main..{branch}")]), "1");
+    assert_eq!(
+        git(&w.lab, &["diff", "--name-only", "origin/main", branch]),
+        "device.toml\nparts/core.toml\nparts/lab/health.toml"
+    );
+}
+
+#[test]
+fn copies_behind_a_current_pin_move_on_a_branch_of_their_own() {
+    let w = copies_world("0.55.0", ["0.54.0", "0.55.0"], &[]);
+    let out = w.bump(&["now"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let branch = "rhizoid/bump/osfact-0.55.0-copies";
+    assert_eq!(value(&out, "pin.1.branch").as_deref(), Some(branch), "{out:?}");
+    assert_eq!(git(&w.lab, &["diff", "--name-only", "origin/main", branch]), "parts/core.toml");
+    assert_eq!(
+        git(&w.lab, &["log", "-1", "--format=%s", branch]),
+        "chore(deps): osfact 0.55.0 copies"
+    );
+}
+
+#[test]
+fn a_stray_undeclared_copy_still_refuses() {
+    let w = copies_world("0.54.0", ["0.54.0", "0.54.0"], &[("ci.yml", "uses: osfact-v0.54.0\n")]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
+    assert_eq!(
+        value(&out, "pin.1.copies").as_deref(),
+        Some("ci.yml:1"),
+        "the declared are no stray"
+    );
+    assert_eq!(git(&w.lab, &["branch", "--list", "rhizoid/*"]), "");
+}
+
+#[test]
+fn a_second_mention_in_a_declared_file_is_stray_too() {
+    let core = format!("{}# as osfact-v0.54.0 says\n", part("0.54.0"));
+    let w = copies_world("0.54.0", ["0.54.0", "0.54.0"], &[("parts/core.toml", &core)]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.copies").as_deref(), Some("parts/core.toml:3"), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
+}
+
+#[test]
+fn a_file_of_the_glob_without_the_line_is_named_and_refused() {
+    let w =
+        copies_world("0.54.0", ["0.54.0", "0.54.0"], &[("parts/bare.toml", "name = \"bare\"\n")]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
+    assert!(value(&out, "pin.1.why").unwrap().contains("parts/bare.toml"), "{out:?}");
+    assert_eq!(git(&w.lab, &["branch", "--list", "rhizoid/*"]), "");
+}
+
+#[test]
+fn a_stray_mention_of_a_copys_older_tag_refuses_too() {
+    let w = copies_world("0.55.0", ["0.54.0", "0.55.0"], &[("ci.yml", "uses: osfact-v0.54.0\n")]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.copies").as_deref(), Some("ci.yml:1"), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("refused"), "{out:?}");
+    let report = status_report(&w);
+    assert!(
+        report.contains("osfact-v0.55.0 or osfact-v0.54.0 is also written in ci.yml:1"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_record_the_glob_matches_is_never_a_copy() {
+    let record = part("0.54.0");
+    let w = copies_world(
+        "0.54.0",
+        ["0.54.0", "0.54.0"],
+        &[
+            (".gitattributes", "parts/old/** rhizoid-records\n"),
+            ("parts/old/then.toml", record.as_str()),
+            ("parts/old/note.toml", "name = \"then\"\n"),
+        ],
+    );
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+    assert_eq!(
+        git(&w.lab, &["diff", "--name-only", "origin/main", "rhizoid/bump/osfact-0.55.0"]),
+        "device.toml\nparts/core.toml\nparts/lab/health.toml"
+    );
+}
+
+/// [`copies_world`] with a `rev_key` beside its copies: the pin file holds `rev`, the commit of `rev_of`, `times`.
+fn rev_and_copies_world(rev_of: &str, times: usize, parts: [&str; 2]) -> World {
+    let w = copies_world("0.55.0", parts, &[]);
+    let rev = git(&w.root.join("acme/lab-tools"), &["rev-parse", &format!("{rev_of}^{{commit}}")]);
+    let held: String = (0..times).map(|n| format!("k{n} = \"{rev}\"\n")).collect();
+    let device = format!("{}{}", device_pin("0.55.0"), held);
+    repo(&w.lab, &[("device.toml", &device)], &[]);
+    git(&w.lab, &["push", "-q", "origin", "main"]);
+    git(&w.lab, &["fetch", "-q"]);
+    let graph = std::fs::read_to_string(&w.graph).unwrap();
+    std::fs::write(&w.graph, format!("{graph}rev_key = \"procedures.pack.k0\"\n")).unwrap();
+    w
+}
+
+#[test]
+fn copies_behind_a_current_pin_and_rev_move_without_touching_the_pin_file() {
+    // the commit held twice: a rev that needs no move is not asked to
+    let w = rev_and_copies_world("osfact-v0.55.0", 2, ["0.54.0", "0.55.0"]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+    let branch = "rhizoid/bump/osfact-0.55.0-copies";
+    assert_eq!(git(&w.lab, &["diff", "--name-only", "origin/main", branch]), "parts/core.toml");
+}
+
+#[test]
+fn a_rev_behind_beside_stale_copies_moves_both_in_one_commit() {
+    let w = rev_and_copies_world("osfact-v0.54.0", 1, ["0.54.0", "0.55.0"]);
+    let out = w.bump(&["now"]);
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+    let branch = "rhizoid/bump/osfact-0.55.0-rev";
+    assert_eq!(
+        git(&w.lab, &["diff", "--name-only", "origin/main", branch]),
+        "device.toml\nparts/core.toml"
+    );
+}

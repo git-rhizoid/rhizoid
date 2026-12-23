@@ -3,6 +3,7 @@
 
 use crate::graph::{PinRead, RepoName, Tool};
 use crate::repos::RepoError;
+use std::collections::BTreeMap;
 
 /// The value at a dotted key of a TOML table.
 fn at_path<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
@@ -226,10 +227,13 @@ pub struct Pin {
     pub rev: Option<RevPin>,
     /// The one job that moves it, as its edge names it.
     pub moved_by: String,
-    /// For a tool pin: each other place (`FILE:LINE`) its tag name is written, outside its pin file and its `also`
-    /// files - a pin bump would move only one copy of.
+    /// For a tool pin: each other place (`FILE:LINE`) its tag name is written, outside its pin file, its `also`
+    /// files and its declared copies - a pin bump would move only one copy of.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<String>,
+    /// For a tool pin whose edge declares `copies`: each line they hold, which a bump moves with the pin.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub declared: Vec<Declared>,
     /// The tool, for a tool pin: where to find it in the graph.
     #[serde(skip)]
     pub tool: Option<usize>,
@@ -273,10 +277,11 @@ impl RevPin {
 }
 
 impl Pin {
-    /// Whether it names the newest release, and the commit under its tag when it holds one.
+    /// Whether it names the newest release, the commit under its tag when it holds one, and so does every declared copy.
     pub fn current(&self) -> bool {
         self.pinned.as_deref() == Some(self.latest.as_str())
             && self.rev.as_ref().map_or(true, RevPin::current)
+            && self.declared.iter().all(|d| d.names(&self.latest))
     }
 
     /// Whether `rhizoid bump` is the one that moves it.
@@ -285,13 +290,115 @@ impl Pin {
     }
 }
 
-/// Each other place (`FILE:LINE`) a tool pin's tag name (its prefix and the release it pins) is written in the follower
-/// at `rev`, outside the pin file and the files bump commits with it (`also`): one pin, one place (decision
-/// 2026-11-23-every-pin-one-pushed-mover, google-walleye-lab #790).
+/// A line of a follower that one of its tool's declared copies holds, at the graph's revision.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Declared {
+    /// The line, and the release it names.
+    At {
+        /// The file.
+        file: String,
+        /// Its line, from 1.
+        line: u64,
+        /// The release the line names.
+        version: String,
+        /// Which of the edge's `copies` it is.
+        #[serde(skip)]
+        copy: usize,
+    },
+    /// A file of the copy's glob holds no line of its shape, or the glob names no file.
+    Missing {
+        /// The file, or the glob that names none.
+        file: String,
+        /// The shape asked for.
+        shape: String,
+    },
+}
+
+impl Declared {
+    /// Whether it names `version`.
+    pub fn names(&self, version: &str) -> bool {
+        matches!(self, Declared::At { version: v, .. } if v == version)
+    }
+
+    /// Whether there is no line to read.
+    pub fn missing(&self) -> bool {
+        matches!(self, Declared::Missing { .. })
+    }
+}
+
+impl std::fmt::Display for Declared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Declared::At { file, line, version, .. } => write!(f, "{file}:{line} {version}"),
+            Declared::Missing { file, shape } => write!(f, "{file} has no line {shape}"),
+        }
+    }
+}
+
+fn plain(path: &str) -> &str {
+    path.strip_prefix("./").unwrap_or(path)
+}
+
+/// Every line `tool`'s declared copies name in the follower at `rev`, and each file of theirs that holds none.
+pub fn declared(
+    tool: &Tool,
+    follower: &RepoName,
+    repos: &dyn crate::Repos,
+    rev: &str,
+) -> Result<Vec<Declared>, RepoError> {
+    let mut found = Vec::new();
+    for (copy, shape) in tool.copies.iter().enumerate() {
+        let missing = |file: String| Declared::Missing { file, shape: shape.line_at("{version}") };
+        let mut files = repos.files(follower, rev, &shape.file)?;
+        // a record is history that names a version, never a copy
+        let records = repos.marked(follower, rev, RECORDS, &files)?;
+        files.retain(|f| !records.contains(f));
+        if files.is_empty() {
+            found.push(missing(shape.file.clone()));
+        }
+        for file in files {
+            if file == plain(&tool.pin) || tool.also.iter().any(|a| plain(a) == file) {
+                return Err(RepoError::Failed(format!(
+                    "{follower}: {}: copies {:?} names {file}, the pin file or one of its `also`",
+                    tool.name, shape.file
+                )));
+            }
+            let text = repos.file(follower, rev, &file)?.unwrap_or_default();
+            let before = found.len();
+            found.extend((1u64..).zip(text.lines()).filter_map(|(line, l)| {
+                let version = shape.version(l)?.to_string();
+                Some(Declared::At { file: file.clone(), line, version, copy })
+            }));
+            if found.len() == before {
+                found.push(missing(file));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The tag names a pin has in the follower: the pinned release's, and each older one a declared copy still names.
+pub fn tags_held(tool: &Tool, pinned: &str, declared: &[Declared], latest: &str) -> Vec<String> {
+    let mut versions = vec![pinned];
+    for d in declared {
+        if let Declared::At { version, .. } = d {
+            if version != latest && !versions.contains(&version.as_str()) {
+                versions.push(version);
+            }
+        }
+    }
+    versions.into_iter().map(|v| format!("{}{v}", tool.tag_prefix)).collect()
+}
+
+/// Each other place (`FILE:LINE`) one of a tool pin's tag names ([`tags_held`]) is written in the follower at `rev`,
+/// outside the pin file, the files bump commits with it (`also`) and the lines its declared copies hold: one pin, one
+/// place or declared places (decision 2026-11-23-every-pin-one-pushed-mover, google-walleye-lab #790).
 pub fn copies(
     t: &crate::graph::Tool,
     follower: &RepoName,
-    pinned: &str,
+    tags: &[String],
+    declared: &[Declared],
     repos: &dyn crate::Repos,
     rev: &str,
 ) -> Result<Vec<String>, RepoError> {
@@ -299,16 +406,27 @@ pub fn copies(
     if t.tag_prefix.is_empty() {
         return Ok(Vec::new());
     }
-    let tag = format!("{}{pinned}", t.tag_prefix);
-    let plain = |p: &str| p.strip_prefix("./").unwrap_or(p).to_string();
-    let (pin, also): (String, Vec<String>) =
-        (plain(&t.pin), t.also.iter().map(|a| plain(a)).collect());
-    let hits: Vec<(String, u64)> = repos
-        .grep(follower, rev, &tag)?
-        .into_iter()
-        .filter(|(path, _, text)| *path != pin && !also.contains(path) && names_tag(text, &tag))
-        .map(|(path, line, _)| (path, line))
-        .collect();
+    let held = |path: &str, at: u64| {
+        declared
+            .iter()
+            .any(|d| matches!(d, Declared::At { file, line, .. } if file == path && *line == at))
+    };
+    let (pin, also): (&str, Vec<&str>) = (plain(&t.pin), t.also.iter().map(|a| plain(a)).collect());
+    let mut hits = std::collections::BTreeSet::new();
+    for tag in tags {
+        hits.extend(
+            repos
+                .grep(follower, rev, tag)?
+                .into_iter()
+                .filter(|(path, line, text)| {
+                    path != pin
+                        && !also.contains(&path.as_str())
+                        && !held(path, *line)
+                        && names_tag(text, tag)
+                })
+                .map(|(path, line, _)| (path, line)),
+        );
+    }
     // a file the follower marks as a record (history that names a version) is no second pin
     let mut files: Vec<String> = hits.iter().map(|(p, _)| p.clone()).collect();
     files.dedup();
@@ -398,8 +516,12 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
         for f in &t.followers {
             let text = repos.file(f, rev, &t.pin)?.unwrap_or_default();
             let pinned = read_pin(t, f, &text)?;
+            let declared = declared(t, f, repos, rev)?;
             let copies = match &pinned {
-                Some(p) => copies(t, f, p, repos, rev)?,
+                Some(p) => {
+                    let tags = tags_held(t, p, &declared, &newest);
+                    copies(t, f, &tags, &declared, repos, rev)?
+                }
                 None => Vec::new(),
             };
             let rev = RevPin::read(t, f, &text, &newest, repos)?;
@@ -410,6 +532,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 file: t.pin.clone(),
                 pinned,
                 copies,
+                declared,
                 rev,
                 latest: newest.clone(),
                 moved_by: t.moved_by.clone(),
@@ -434,6 +557,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 latest: newest.clone(),
                 moved_by: s.moved_by.clone(),
                 copies: Vec::new(),
+                declared: Vec::new(),
                 rev: None,
                 tool: None,
                 slice: Some(i),
@@ -505,11 +629,11 @@ pub fn bump(
     at: &BumpAt,
 ) -> Result<Bumped, crate::PortError> {
     let old = pin.pinned.clone().unwrap_or_default();
-    // a pin whose version is current but whose commit is behind moves the commit alone, on a branch and under a
-    // title of its own: not the earlier bump's
-    let rev_only = pin.pinned.as_deref() == Some(pin.latest.as_str());
-    let (branch, message) = match (&pin.rev, rev_only) {
-        (Some(r), true) => (
+    // a pin whose version is current moves what is behind beside it alone - the commit, or the declared copies - on a
+    // branch and under a title of its own: not the earlier bump's
+    let version_current = pin.pinned.as_deref() == Some(pin.latest.as_str());
+    let (branch, message) = match &pin.rev {
+        Some(r) if version_current && !r.current() => (
             format!("rhizoid/bump/{}-{}-rev", tool.name, pin.latest),
             format!(
                 "chore(deps): {} {} rev {} -> {}",
@@ -518,6 +642,10 @@ pub fn bump(
                 short(r.pinned_rev.as_deref().unwrap_or("none")),
                 short(&r.latest_rev)
             ),
+        ),
+        _ if version_current => (
+            format!("rhizoid/bump/{}-{}-copies", tool.name, pin.latest),
+            format!("chore(deps): {} {} copies", tool.name, pin.latest),
         ),
         _ => (
             format!("rhizoid/bump/{}-{}", tool.name, pin.latest),
@@ -528,9 +656,19 @@ pub fn bump(
         let path = worktree.join(&pin.file);
         let io = |e: std::io::Error| crate::PortError(format!("{}: {e}", path.display()));
         let text = std::fs::read_to_string(&path).map_err(io)?;
-        let moved_version = edit_pin(tool, &text, &old, &pin.latest);
+        let copies = match moved_copies(tool, pin, worktree)? {
+            Ok(copies) => copies,
+            Err(why) => return Ok(Bumped::Refused { why }),
+        };
+        let moved_version = if version_current {
+            Ok(text.clone())
+        } else {
+            edit_pin(tool, &text, &old, &pin.latest)
+        };
         let edited = match (moved_version, &pin.rev) {
             (Ok(t), None) => Ok(t),
+            // a commit already the tag's needs no edit
+            (Ok(t), Some(r)) if r.current() => Ok(t),
             (Ok(t), Some(RevPin { pinned_rev: Some(from), latest_rev })) => {
                 edit_rev(tool, &t, from, latest_rev)
             }
@@ -546,17 +684,26 @@ pub fn bump(
             Err(why) => return Ok(Bumped::Refused { why }),
         };
         std::fs::write(&path, edited).map_err(io)?;
-        if let Some(out) = gated(cmd, tool.gate.as_deref(), worktree)? {
-            let mut files = vec![pin.file.clone()];
+        for (file, text) in &copies {
+            std::fs::write(worktree.join(file), text)
+                .map_err(|e| crate::PortError(format!("{file}: {e}")))?;
+        }
+        // what the bump commits: the pin, its copies, and what the tool names in `also`
+        let mut files = vec![pin.file.clone()];
+        files.extend(copies.keys().cloned());
+        let committed = |files: &mut Vec<String>| {
             files.extend(tool.also.iter().filter(|f| worktree.join(f).exists()).cloned());
+        };
+        if let Some(out) = gated(cmd, tool.gate.as_deref(), worktree)? {
+            committed(&mut files);
             let failed = Failed { gate: tool.gate.as_deref().unwrap_or_default(), out };
             return draft_gated(git, cmd, at, worktree, &branch, &files, &message, failed);
         }
-        // the commit is the pin and what the tool names in `also`: a gate that changed anything else is refused
+        // a gate that changed anything else is refused
         let others: Vec<String> = git
             .changed_files(worktree)?
             .into_iter()
-            .filter(|f| *f != pin.file && !tool.also.contains(f))
+            .filter(|f| !files.contains(f) && !tool.also.contains(f))
             .collect();
         if !others.is_empty() {
             return Ok(Bumped::Refused {
@@ -566,10 +713,47 @@ pub fn bump(
                 ),
             });
         }
-        let mut files = vec![pin.file.clone()];
-        files.extend(tool.also.iter().filter(|f| worktree.join(f).exists()).cloned());
+        committed(&mut files);
         commit_push_pr(git, cmd, at, worktree, &branch, &files, &message)
     })
+}
+
+/// Each file of a declared copy that is behind, with its lines moved to the newest release: (file, new text). Or why
+/// one cannot be moved, before anything is written.
+fn moved_copies(
+    tool: &Tool,
+    pin: &Pin,
+    worktree: &std::path::Path,
+) -> Result<Result<BTreeMap<String, String>, String>, crate::PortError> {
+    let mut texts = BTreeMap::new();
+    for declared in &pin.declared {
+        let Declared::At { file, line, version, copy } = declared else {
+            return Ok(Err(format!("{declared}: fix the file or the edge's copies")));
+        };
+        if *version == pin.latest {
+            continue;
+        }
+        let path = worktree.join(file);
+        let io = |e: std::io::Error| crate::PortError(format!("{}: {e}", path.display()));
+        if !std::fs::symlink_metadata(&path).map_err(io)?.is_file() {
+            return Ok(Err(format!("{file} is not a regular file: move it by hand")));
+        }
+        let text = match texts.remove(file) {
+            Some(text) => text,
+            None => std::fs::read_to_string(&path).map_err(io)?,
+        };
+        let at = usize::try_from(*line).unwrap_or(0).saturating_sub(1);
+        let shape = &tool.copies[*copy];
+        let read = text.lines().nth(at).and_then(|l| shape.version(l));
+        if read != Some(version.as_str()) && read != Some(pin.latest.as_str()) {
+            return Ok(Err(format!(
+                "{file}:{line} no longer names {version}: fetch and bump again"
+            )));
+        }
+        let to = shape.line_at(&pin.latest);
+        texts.insert(file.clone(), replace_line(&text, at, |_| to.clone()));
+    }
+    Ok(Ok(texts))
 }
 
 /// A commit as its first eight characters, for a title.

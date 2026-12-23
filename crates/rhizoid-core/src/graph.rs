@@ -445,6 +445,67 @@ pub struct Listing {
     pub file: String,
 }
 
+/// One entry of a `[[tool]]` edge's `copies` as it is written.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RawCopy {
+    /// The follower's files that hold the line: a git glob (`parts/*.toml`; `**/` for any depth).
+    file: String,
+    /// The whole line, with one `{version}` where the pinned release is.
+    line: String,
+}
+
+/// Where else a tool pin's release is written in the follower: each file the glob names holds a line of this shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeclaredCopy {
+    /// The git glob of the files, relative to the follower's root.
+    pub file: String,
+    /// The line's text before the version.
+    pub before: String,
+    /// The line's text after the version.
+    pub after: String,
+}
+
+impl DeclaredCopy {
+    /// The release `line` names, when it has this shape: one word between the two texts.
+    pub fn version<'l>(&self, line: &'l str) -> Option<&'l str> {
+        let inner = line.strip_prefix(self.before.as_str())?.strip_suffix(self.after.as_str())?;
+        let word = !inner.is_empty() && !inner.contains(|c: char| c.is_whitespace() || c == '"');
+        word.then_some(inner)
+    }
+
+    /// The line naming `version`.
+    pub fn line_at(&self, version: &str) -> String {
+        format!("{}{version}{}", self.before, self.after)
+    }
+}
+
+impl TryFrom<RawCopy> for DeclaredCopy {
+    type Error = String;
+    fn try_from(r: RawCopy) -> Result<DeclaredCopy, String> {
+        let climbs = r.file.starts_with('/') || r.file.split('/').any(|p| p == "..");
+        if r.file.is_empty() || climbs {
+            return Err(format!(
+                "copies: file {:?} is a glob of files in the follower, no `..`",
+                r.file
+            ));
+        }
+        match r.line.split_once("{version}") {
+            Some((before, after)) if !after.contains("{version}") && !r.line.contains('\n') => {
+                Ok(DeclaredCopy {
+                    file: r.file,
+                    before: before.to_string(),
+                    after: after.to_string(),
+                })
+            }
+            _ => Err(format!(
+                "copies: `line` is one line with one {{version}} in it, not {:?}",
+                r.line
+            )),
+        }
+    }
+}
+
 /// A `[[tool]]` edge as it is written. Its schema says the fields and that a pin is read one way, `key` or `line`;
 /// what holds between the rest (`value` only with `key`, one `N` in `tag_suffix`, a gate that is not empty) rhizoid
 /// checks when it reads the edge.
@@ -467,6 +528,8 @@ struct RawTool {
     listed_in: Option<Listing>,
     #[serde(default = "default_moved_by")]
     moved_by: String,
+    #[serde(default)]
+    copies: Vec<RawCopy>,
     followers: Vec<RepoName>,
 }
 
@@ -491,6 +554,9 @@ pub struct Tool {
     /// A second key of the same file that holds the commit the release's tag peels to (`tools.land.rev`): `status`
     /// and `bump` read it with the version and move both in one commit.
     pub rev_key: Option<Vec<String>>,
+    /// Other lines of the follower that name the release the pin does (a data file's `#:schema` line): `status`
+    /// reads them all, and `bump` moves them with the pin in one commit.
+    pub copies: Vec<DeclaredCopy>,
     /// A command a bump must pass before it is committed (argv, run in the follower's worktree): an attended pin's check.
     pub gate: Option<Vec<String>>,
     /// Files the gate may change, committed with the pin (a Cargo.lock that `cargo check` rewrites for a new tag).
@@ -572,6 +638,11 @@ impl TryFrom<RawTool> for Tool {
         if r.gate.as_ref().is_some_and(|g| g.is_empty()) {
             return Err(format!("tool {}: `gate` is a command: argv, not empty", r.name));
         }
+        let copies = r
+            .copies
+            .into_iter()
+            .map(|c| DeclaredCopy::try_from(c).map_err(|e| format!("tool {}: {e}", r.name)))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Tool {
             name: r.name,
             source: r.source,
@@ -580,6 +651,7 @@ impl TryFrom<RawTool> for Tool {
             read,
             value,
             rev_key,
+            copies,
             tag_suffix: r.tag_suffix,
             gate: r.gate,
             also: r.also,

@@ -289,6 +289,14 @@ fn a_clone_that_is_missing_stops_the_report() {
         fn level(&self, _: &rhizoid_core::graph::Remote, _: &str, _: &str) -> rhizoid_core::Level {
             rhizoid_core::Level::Unknown("offline".into())
         }
+        fn files(
+            &self,
+            r: &rhizoid_core::RepoName,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<String>, RepoError> {
+            Err(RepoError::NoClone(r.to_string()))
+        }
         fn grep(
             &self,
             r: &rhizoid_core::RepoName,

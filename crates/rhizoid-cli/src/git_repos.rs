@@ -266,6 +266,32 @@ impl Repos for GitRepos<'_> {
         self.moved.borrow().clone()
     }
 
+    fn files(&self, repo: &RepoName, rev: &str, glob: &str) -> Result<Vec<String>, RepoError> {
+        let dir = self.clone_dir(repo)?;
+        let run = |args: &[&str]| -> Result<String, RepoError> {
+            let out = git(&dir, args)?;
+            if !out.status.success() {
+                return Err(RepoError::Failed(format!("{repo}: {}", failure(args, &out))));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        // every file of `rev` is one added to the empty tree: git itself reads the glob
+        let empty = run(&["hash-object", "-t", "tree", "/dev/null"])?;
+        let magic = format!(":(top,glob){glob}");
+        let listed = run(&[
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--name-only",
+            "-z",
+            empty.trim(),
+            rev,
+            "--",
+            &magic,
+        ])?;
+        Ok(listed.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
+    }
+
     fn grep(
         &self,
         repo: &RepoName,

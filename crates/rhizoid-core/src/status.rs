@@ -604,12 +604,25 @@ impl Cx<'_> {
         };
         let commit = crate::pins::RevPin::read(t, follower, &text, &latest, self.repos)?;
         let rev_behind = commit.as_ref().is_some_and(|r| !r.current());
+        let declared = crate::pins::declared(t, follower, self.repos, rev)?;
+        let stale: Vec<String> = declared
+            .iter()
+            .filter(|d| !d.names(&latest))
+            .map(|d| match d {
+                crate::pins::Declared::At { file, line, version, .. } => {
+                    format!("{file}:{line} is {version}")
+                }
+                missing => missing.to_string(),
+            })
+            .collect();
         let mut one_place = None;
         if let Some(p) = &pinned {
-            let copies = crate::pins::copies(t, follower, p, self.repos, rev)?;
+            let tags = crate::pins::tags_held(t, p, &declared, &latest);
+            let copies = crate::pins::copies(t, follower, &tags, &declared, self.repos, rev)?;
             let tag = format!("{}{p}", t.tag_prefix);
             one_place = Some(if copies.is_empty() {
-                edge(Check::PinCopies).current(format!("{tag} is written only in {}", t.pin))
+                let and = if declared.is_empty() { "" } else { " and its declared copies" };
+                edge(Check::PinCopies).current(format!("{tag} is written only in {}{and}", t.pin))
             } else {
                 let shown: Vec<&str> = copies.iter().take(10).map(String::as_str).collect();
                 let more = copies.len().saturating_sub(shown.len());
@@ -620,7 +633,8 @@ impl Cx<'_> {
                     format!("{} would move one copy of several", t.moved_by)
                 };
                 edge(Check::PinCopies).by_hand(format!(
-                    "{tag} is also written in {}{more}: {mover}",
+                    "{} is also written in {}{more}: {mover}",
+                    tags.join(" or "),
                     shown.join(", ")
                 ))
             });
@@ -639,17 +653,22 @@ impl Cx<'_> {
                     o.describe(&t.source)
                 ),
             ),
-            (Some(p), None) if p == latest && !rev_behind => {
+            (Some(p), None) if p == latest && !rev_behind && stale.is_empty() => {
                 edge(Check::ToolPin).current(format!("{} {p}", t.name))
             }
             (Some(p), None) => edge(Check::ToolPin).behind(format!(
-                "pins {} {p}, latest {latest}{}",
+                "pins {} {p}, latest {latest}{}{}",
                 t.name,
                 commit.as_ref().filter(|r| !r.current()).map_or(String::new(), |r| format!(
                     "; its rev is {}, the tag's commit {}",
                     r.pinned_rev.as_deref().unwrap_or("not named"),
                     r.latest_rev
-                ))
+                )),
+                if stale.is_empty() {
+                    String::new()
+                } else {
+                    format!("; declared copies behind: {}", stale.join(", "))
+                }
             )),
             (None, None) => edge(Check::ToolPin)
                 .behind(format!("{} names no {} version; latest {latest}", t.pin, t.name)),

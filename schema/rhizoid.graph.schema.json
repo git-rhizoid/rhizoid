@@ -380,6 +380,25 @@
         "table"
       ]
     },
+    "RawCopy": {
+      "description": "One entry of a `[[tool]]` edge's `copies` as it is written.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The follower's files that hold the line: a git glob (`parts/*.toml`; `**/` for any depth).",
+          "type": "string"
+        },
+        "line": {
+          "description": "The whole line, with one `{version}` where the pinned release is.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "line"
+      ]
+    },
     "Reference": {
       "description": "A source kept as it was at a build (decision 2026-11-23-reference-edge): a vendor kernel, busybox, an AOSP piece -\nany repository, any source. Its local tag must peel to `commit`; `status --fetch` makes a missing tag from `url` and\n`ref`, and never moves one. No pin and no fork: bump, update and send-back never read it, and assemble refuses it\nas a base or an entry.",
       "type": "object",
@@ -562,6 +581,12 @@
           "default": [],
           "items": {
             "type": "string"
+          }
+        },
+        "copies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RawCopy"
           }
         },
         "followers": {

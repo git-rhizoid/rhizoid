@@ -300,8 +300,8 @@ newest release of its source, and `pin.N.moved_by`: the one job that moves it, n
 `[[slice]]`, default `rhizoid-bump`; decision 2026-11-23-every-pin-one-pushed-mover). Without `now` it lists them and
 changes nothing (it ends 1 when one is behind). With `now`, it moves only the pins naming `rhizoid-bump` - another
 job's pin is listed and left, and its exit says only how its own pins stand. A tool pin whose tag name (its prefix and the release it pins) is
-also written in the follower outside its pin file and its `also` files is `refused`, each copy named
-(`pin.N.copies`, `FILE:LINE`): bump never moves one copy of several, and status says the same as `pin-copies`
+also written in the follower outside its pin file, its `also` files and the lines its `copies` declare (below) is
+`refused`, each copy named (`pin.N.copies`, `FILE:LINE`): bump never moves one copy of several, and status says the same as `pin-copies`
 (`moved-by-hand`; `current` when the pin file holds the only copy). A file the follower marks as a record in its own
 `.gitattributes` - history that names a version, not config (`data/** rhizoid-records`) - is never a copy; the
 attribute is read at the graph's revision (`git check-attr --source`, git 2.40 or newer; the clone's
@@ -384,11 +384,38 @@ refuses it, naming the key: write the commit there once by hand. A commit the fi
 held twice is. A pin whose version is current and whose commit is behind moves the commit alone, on
 `rhizoid/bump/NAME-VERSION-rev`.
 
+A data file that names its producer's schema on a `#:schema` line holds the producer's tag too, and a tool's release
+that is written in more than its pin file has to be moved together. The edge says where, as `copies`:
+
+```toml
+[[tool]]
+name = "osfact"
+source = "linux-phone-oco/lab-tools"
+tag_prefix = "osfact-v"
+pin = "device.toml"
+key = "procedures.surya-pack-root.osfact"
+copies = [{ file = "parts/**/*.toml", line = '#:schema https://raw.githubusercontent.com/linux-phone-oco/lab-tools/osfact-v{version}/osfact/schema/part.schema.json' }]
+followers = ["linux-phone-oco/surya-lab"]
+```
+
+`file` is a git glob, read by git itself at the graph's revision (`*` stays in one folder, `**/` is any depth, none
+included); `line` is the whole line, with one `{version}`, which names one word. Each file the glob matches holds a
+line of that shape (every such line is moved), and none of them is the pin file or one of `also`; a file marked
+`rhizoid-records` is passed over. `status` reads them
+all: the pin is behind when any differs from the newest release, and `bump now` moves the pin and every copy in one
+commit (`rhizoid/bump/NAME-VERSION-copies` when only copies were behind). The report has one `pin.N.declared_copy` per
+line, `FILE:LINE VERSION`. A matched file without the line, or a glob matching no file, is behind and `bump now`
+refuses it, naming it. A mention of the pinned tag, or of an older one a declared line still names, outside the declared
+lines - in those files too - still refuses, as above.
+**Move every host to the release that reads `copies` before a graph uses it**: a graph's unknown fields are refused,
+so an older rhizoid cannot read the whole graph.
+
 Its report is `pin.N.follower`, `pin.N.kind` (`tool` or `slice`), `pin.N.name`, `pin.N.file`, `pin.N.pinned`,
 `pin.N.latest`, `pin.N.state` (`current`, `behind`, `bumped`, `branch-exists`, `gated-out`, `refused`), and as it goes
 `pin.N.branch`, `pin.N.pushed`, `pin.N.pr`, `pin.N.gate.exit` and `pin.N.gate.output` (all of it: the key repeated, one line each, in order), `pin.N.why`,
 `pin.N.moved_by` - or the same as JSON. With `now` it ends 0 when every pin it moves is current, bumped (and landed
-with `--land`), or refused only for a standing reason status already reports as drift (`pin-copies`): such a pin is
+with `--land`), or refused only for a standing reason status already reports as drift (`pin-copies`, or a declared
+copy with no line to read): such a pin is
 still listed, `pin.N.state=refused` with `pin.N.why`, and status and patrol carry it - an hourly unit stays green for
 a known finding. It ends 1 when this run failed at something: a gate that said no (`gated-out`), any other refusal,
 a land, push or pull request that failed, a git or read error for one pin. 2 is "could not run". What installs a bumped pin on a machine (`lpoco-host follow` for
