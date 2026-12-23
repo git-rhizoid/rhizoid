@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.5.0](https://github.com/git-rhizoid/rhizoid/compare/v0.4.0...v0.5.0) - 2026-12-23
+
+### Added
+
+- *(bump)* a tool edge's copies move with its pin; update every host before a graph uses copies ([#97](https://github.com/git-rhizoid/rhizoid/pull/97))
+
 ## [0.4.0](https://github.com/git-rhizoid/rhizoid/compare/v0.3.21...v0.4.0) - 2026-12-13
 
 ### Added
