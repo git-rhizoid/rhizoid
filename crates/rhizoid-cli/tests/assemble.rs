@@ -597,3 +597,87 @@ fn a_list_with_no_entries_is_its_base_alone() {
     assert_eq!(value(&second, "unchanged").as_deref(), Some("yes"));
     assert_eq!(git_out(&w.repo, &["tag", "-l", "int/*"]).lines().count(), 1);
 }
+
+/// topic/a, trying, and topic/b, known-good at its tip C1; topic/b then moves on to C2.
+fn moved_after_its_test(w: &World) -> (String, String) {
+    let tested = git_out(&w.repo, &["rev-parse", "topic/b"]).trim().to_string();
+    git(&w.repo, &["checkout", "-q", "topic/b"]);
+    commit(&w.repo, &[("d.txt", "added after the run\n")], "after the run");
+    let tip = git_out(&w.repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&w.repo, &["checkout", "-q", "main"]);
+    (tested, tip)
+}
+
+#[test]
+fn a_known_good_entry_merges_its_tested_commit_not_its_branch_tip() {
+    let w = world();
+    let (tested, tip) = moved_after_its_test(&w);
+    let out = w.assemble(&["two", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["entries"][1]["sha"], tested.as_str(), "what it merged");
+
+    let holds = git_out(&w.repo, &["ls-tree", "--name-only", "int/dev/two/v1/1"]);
+    assert!(!holds.contains("d.txt"), "untested: {holds}");
+    assert_eq!(git_out(&w.repo, &["show", "int/dev/two/v1/1:b.txt"]), "b from topic b\n");
+    let merged = git_out(&w.repo, &["rev-list", "int/dev/two/v1/1"]);
+    assert!(merged.contains(&tested) && !merged.contains(&tip), "{merged}");
+
+    let again = w.assemble(&["two"]);
+    assert_eq!(value(&again, "unchanged").as_deref(), Some("yes"), "{again:?}");
+    assert_eq!(value(&again, "entry.2.sha").as_deref(), Some(tested.as_str()));
+    assert_eq!(value(&again, "topic.b").as_deref(), Some(tested.as_str()));
+
+    git(&w.repo, &["checkout", "-q", "topic/b"]);
+    commit(&w.repo, &[("d.txt", "moved again\n")], "moved again");
+    git(&w.repo, &["checkout", "-q", "main"]);
+    let after = w.assemble(&["two"]);
+    assert_eq!(value(&after, "unchanged").as_deref(), Some("yes"), "the tip alone: {after:?}");
+    assert_eq!(git_out(&w.repo, &["tag", "-l", "int/*"]).lines().count(), 1);
+}
+
+/// The recipe an older rhizoid wrote for a moved topic holds its tip: that tag is never the result again.
+#[test]
+fn a_tag_that_holds_the_untested_tip_is_not_reused() {
+    let w = world();
+    let (tested, tip) = moved_after_its_test(&w);
+    w.assemble(&["two"]);
+    let message = git_out(&w.repo, &["tag", "-l", "--format=%(contents)", "int/dev/two/v1/1"]);
+    let old = message.replace(&format!("entry.2.sha={tested}"), &format!("entry.2.sha={tip}"));
+    git(&w.repo, &["tag", "-f", "-a", "-m", &old, "int/dev/two/v1/1", "int/dev/two/v1/1^{commit}"]);
+
+    let out = w.assemble(&["two"]);
+    assert_eq!(value(&out, "unchanged"), None, "{out:?}");
+    assert_eq!(value(&out, "tag").as_deref(), Some("int/dev/two/v1/2"));
+}
+
+#[test]
+fn a_known_good_entry_whose_branch_is_only_origins_merges_its_tested_commit() {
+    let w = world();
+    let (tested, tip) = moved_after_its_test(&w);
+    git(&w.repo, &["update-ref", "refs/remotes/origin/topic/b", &tip]);
+    git(&w.repo, &["branch", "-q", "-D", "topic/b"]);
+    let out = w.assemble(&["two"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "entry.2.source").as_deref(), Some("origin"));
+    assert_eq!(value(&out, "entry.2.sha").as_deref(), Some(tested.as_str()));
+}
+
+#[test]
+fn a_tested_commit_that_is_not_on_its_branch_is_refused() {
+    let w = world();
+    let tested = git_out(&w.repo, &["rev-parse", "topic/b"]).trim().to_string();
+    // the local branch wins: rewritten here, though origin's still holds the commit
+    git(&w.repo, &["update-ref", "refs/remotes/origin/topic/b", &tested]);
+    git(&w.repo, &["branch", "-q", "-f", "topic/b", "topic/a"]);
+    let tip = git_out(&w.repo, &["rev-parse", "topic/a"]);
+
+    let out = w.assemble(&["two"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    for part in ["topic/b", tested.as_str(), tip.trim()] {
+        assert!(said.contains(part), "names the entry, the commit and the tip: {said}");
+    }
+    assert_eq!(git_out(&w.repo, &["tag", "-l", "int/*"]), "");
+    assert!(!w.home().join("int-dev-two-v1-1").exists());
+}

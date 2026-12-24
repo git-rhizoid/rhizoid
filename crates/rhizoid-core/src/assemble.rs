@@ -383,7 +383,7 @@ pub struct Merged {
     /// The entry as listed; a known-good entry's tested commit as a full sha.
     #[serde(flatten)]
     pub entry: Entry,
-    /// The commit its branch was at.
+    /// The commit merged: a known-good entry's tested commit, a trying entry's branch tip.
     pub sha: String,
     /// Where the branch was found: the clone's own, or `origin`'s.
     pub source: BranchSource,
@@ -602,7 +602,7 @@ impl From<PortError> for AssembleError {
 }
 
 /// Assemble one list: everything is read and checked first; a list whose base and entries are an existing
-/// tag's recipe is that tag; otherwise each branch is merged in order into a fresh worktree, stopping at a
+/// tag's recipe is that tag; otherwise each entry's commit ([`Merged::sha`]) is merged in order into a fresh worktree, stopping at a
 /// conflict rerere cannot resolve (the worktree left unlocked, for a hand to resolve), then the tag carries the
 /// recipe and the worktree is locked until `done`.
 pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> {
@@ -627,7 +627,7 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
     }
     let base_sha = base_commit(git, &ask.list.base)?;
     let entries = entries_with_tested_shas(git, &ask.list.entries)?;
-    let branches = entry_commits(git, &entries)?;
+    let commits = commits_to_merge(git, &entries)?;
     let reproduces = ask.reproduces.map(|c| commit_or_refuse(git, c)).transpose()?;
     let (before, after) = ask.tag.around_n(ask.name, ask.list_name, &ask.list.base);
     let tags = git.tags(&before)?;
@@ -638,7 +638,7 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
         base_sha: base_sha.clone(),
         entries: entries
             .iter()
-            .zip(&branches)
+            .zip(&commits)
             .map(|(e, (sha, source))| Merged {
                 entry: e.clone(),
                 sha: sha.clone(),
@@ -859,17 +859,33 @@ fn entries_with_tested_shas(
         .collect()
 }
 
-fn entry_commits(
+/// What each entry merges, and where its branch was found: a trying entry its branch's tip, a known-good one
+/// its tested commit (a full sha by now), which the branch must still hold.
+fn commits_to_merge(
     git: &impl GitPort,
     entries: &[Entry],
 ) -> Result<Vec<(String, BranchSource)>, AssembleError> {
     let mut found = Vec::new();
     let mut missing = Vec::new();
     for e in entries {
-        match git.branch(&e.branch)? {
-            Some(b) => found.push(b),
-            None => missing.push(e.branch.as_str()),
-        }
+        let Some((tip, source)) = git.branch(&e.branch)? else {
+            missing.push(e.branch.as_str());
+            continue;
+        };
+        let commit = match &e.state {
+            State::Trying => tip,
+            State::KnownGood { tested_commit, .. } => {
+                if !git.is_ancestor(tested_commit, &tip)? {
+                    return Err(AssembleError(format!(
+                        "{}: tested_commit {tested_commit} is not on the branch (not {}'s tip {tip} nor behind it): test what the branch holds, or put the commit back on it",
+                        e.branch,
+                        source_word(source)
+                    )));
+                }
+                tested_commit.clone()
+            }
+        };
+        found.push((commit, source));
     }
     if missing.is_empty() {
         Ok(found)

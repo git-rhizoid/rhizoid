@@ -410,3 +410,69 @@ fn a_recipe_with_no_entry_off_its_base_is_named() {
     let wanted = "moved-by-hand: int/dev/bare/v1.0/1's recipe names no entry and it is not at its base: not as rhizoid assemble writes one";
     assert!(of(&f, "recipe").contains(&wanted.to_string()), "{f:#?}");
 }
+
+#[test]
+fn a_known_good_entry_is_read_back_against_its_tested_commit_not_the_tip() {
+    let w = world();
+    let tested = git(&w.repo, &["rev-parse", "topic/a"]).trim().to_string();
+    let known_good = LISTS.replacen(
+        "state = \"trying\"",
+        &format!("state = \"known-good\"\ntest_run = \"r1\"\ntested_commit = \"{tested}\""),
+        1,
+    );
+    let out = w.assemble_list("two", &known_good);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+
+    git(&w.repo, &["checkout", "-q", "topic/a"]);
+    commit(&w.repo, "a.txt", "a, moved on\n");
+    git(&w.repo, &["checkout", "-q", "main"]);
+    let (_, f) = w.status();
+    assert_eq!(
+        of(&f, "recipe"),
+        ["current: 2 entries on v1.1; every branch is where the tag took it, or past its tested commit"]
+    );
+
+    git(&w.repo, &["branch", "-q", "-f", "topic/a", "v1.1"]);
+    let (_, f) = w.status();
+    assert_eq!(
+        of(&f, "recipe"),
+        ["behind: topic/a no longer holds its tested commit since it was assembled: assemble again"]
+    );
+}
+
+/// A tag made before assemble merged the tested commit: its recipe holds the branch tip it took instead.
+#[test]
+fn a_tag_that_took_a_known_good_branch_past_its_test_says_so() {
+    let w = world();
+    let tip = git(&w.repo, &["rev-parse", "topic/a"]).trim().to_string();
+    let tested = git(&w.repo, &["rev-parse", "v1.1^{commit}"]).trim().to_string();
+    let message = format!(
+        "rhizoid assemble: dev/old onto v1.1\n\nname=dev\nlist=old\nbase=v1.1\nn=1\nentry.1.branch=topic/a\nentry.1.sha={tip}\nentry.1.state=known-good\nentry.1.tested_commit={tested}\n"
+    );
+    git(&w.repo, &["tag", "-a", "-m", &message, "int/dev/old/v1.1/1", "topic/a"]);
+    let (_, f) = w.status();
+    let said = format!(
+        "behind: topic/a went in at {tip}, not at its tested commit {tested}: assemble again"
+    );
+    assert!(of(&f, "recipe").contains(&said), "{f:#?}");
+
+    // the branch put back to what was tested holds it: only the tag is at fault
+    git(&w.repo, &["branch", "-q", "-f", "topic/a", &tested]);
+    let (_, f) = w.status();
+    assert!(of(&f, "recipe").contains(&said), "{f:#?}");
+}
+
+/// A recipe of v0.1.1 names the tested commit as the list did, often by a prefix.
+#[test]
+fn a_recipe_naming_the_tested_commit_by_a_prefix_is_that_commit() {
+    let w = world();
+    let tip = git(&w.repo, &["rev-parse", "topic/a"]).trim().to_string();
+    let message = format!(
+        "rhizoid assemble: dev/old onto v1.1\n\nname=dev\nlist=old\nbase=v1.1\nn=1\nentry.1.branch=topic/a\nentry.1.sha={tip}\nentry.1.state=known-good\nentry.1.tested_commit={}\n",
+        &tip[..12]
+    );
+    git(&w.repo, &["tag", "-a", "-m", &message, "int/dev/old/v1.1/1", "topic/a"]);
+    let (_, f) = w.status();
+    let said = "current: 1 entries on v1.1; every branch is where the tag took it".to_string();
+    assert!(of(&f, "recipe").contains(&said), "{f:#?}");
+}

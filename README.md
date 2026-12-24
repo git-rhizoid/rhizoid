@@ -80,7 +80,7 @@ example. Each check runs only when the edge gives what it needs:
 | `topic-base` | `topics`, and `releases` for the newest | a topic is on the newest release of `releases` (a stable point release counts, a release candidate does not), or on the BASE its name says | `behind` (the release it is on; the newest may not be in the clone yet), `moved-by-hand` (off its BASE); `not-known-yet` when no `releases` is named |
 | `branch-origin` | `topics` | every local topic branch is `origin`'s, asked of `origin` itself (`git ls-remote`), so a clone that tracks only some branches still gets an answer | `behind`: assemble would take the stale local one (or `origin`'s commit is not fetched yet); `moved-by-hand`: commits `origin` lacks, diverged, or a topic only in this clone; `not-known-yet` when `origin` cannot be asked |
 | `tag-origin` | `--fetch` | every tag the clone holds is `origin`'s, where `origin` has it: git refuses to clobber a tag `origin` moved, and rhizoid never forces it - local tags are kept on purpose (assembled `int/` tags are made here) | `moved-by-hand`: the tag, its object here and `origin`'s; nothing changes, move one of them on purpose |
-| `recipe` | - | the newest tag of each assembled list and base: its recipe, read back from its message, names every branch where it is now | `behind`: a branch moved or is gone, so assemble again; `moved-by-hand`: a tag of the `assembled` shape with no recipe (made by hand) |
+| `recipe` | - | the newest tag of each assembled list and base: its recipe, read back from its message, names every branch where it is now; a known-good entry's branch may be past its tested commit, but still holds it | `behind`: a trying branch moved, a known-good one lost its tested commit, a branch is gone, or an older tag took a known-good branch past its test, so assemble again; `moved-by-hand`: a tag of the `assembled` shape with no recipe (made by hand) |
 | `worktree-tag` | - | each worktree assemble locked has its tag's tree and no change | `moved-by-hand`: a different tree, a change, or a tag that was never made; `behind`: an unlocked worktree in a `rhizoid` home, left at a conflict |
 
 **A reference** (`[[reference]]`, decision 2026-11-23-reference-edge) is a source kept as it was at a build - a vendor
@@ -161,19 +161,25 @@ branch is the local one, else `origin`'s (`entry.N.source=local|origin`); a loca
 moved on, and `rhizoid status` flags it (`branch-origin`). The name, the list name and the base must each fit in one
 part of a tag name; anything else in the file is refused before anything is made.
 
+**Which commit goes in**: a `trying` entry its branch's tip; a `known-good` entry its `tested_commit`, whatever the
+branch has added since - a tag holds what was tested. The branch must still hold that commit (it is the tip or an
+ancestor of it); else nothing is assembled, and the refusal names the entry, the commit and the tip. This is said of
+each entry's own merge: another entry stacked on a later commit of the same branch brings that in with it, and a
+`tested_commit` the base already holds merges nothing (`already-in`).
+
 **What it does**, in order: reads the base, every branch, each known-good entry's tested commit (resolved, as a sha,
 to its full sha) and the `--reproduces` commit, and stops if one is missing. When the base and every entry (its
-branch's commit, what it is for, its state) equal an existing tag's recipe, that tag is the result: it prints it with
+commit to merge, what it is for, its state) equal an existing tag's recipe, that tag is the result: it prints it with
 `unchanged=yes`, makes no tag, and reuses the tag's worktree if one is left (`--worktree` is then refused: it asks for
 a fresh one). Otherwise it numbers the tag one past the highest of its shape, makes a fresh worktree detached at the
 base in `${AGENT_WORKTREES:-~/.local/share/agent-worktrees}/REPO/rhizoid/` (REPO is the main clone's folder name; the
 tag with `-` for `/`, or `--worktree`, which must be inside that folder - anywhere else is refused), turns on the
 clone's shared rerere memory (`rerere.enabled` in its config: a person's resolution is recorded too), and merges each
-branch with `git merge --no-ff`, rerere replaying what it knows. How each entry went in is `entry.N.merged`: `merged`,
+entry's commit with `git merge --no-ff`, rerere replaying what it knows. How each entry went in is `entry.N.merged`: `merged`,
 `rerere-resolved` (its conflict replayed from a recorded resolution) or `already-in` (the base or an earlier entry held
 it; nothing merged). Any other conflict stops the run: it names the entry and the earlier entries that changed the
 same paths, and leaves the worktree mid-merge and unlocked. Resolve it there and commit, and rerere remembers the
-resolution, so the next run gets through; then `git worktree remove` it. When every branch is merged, it writes an
+resolution, so the next run gets through; then `git worktree remove` it. When every entry is merged, it writes an
 annotated tag whose message carries the recipe (the base and its sha, every entry with its sha), and locks the
 worktree (`git worktree lock --reason`), so several stay alive until each is ended. `--reproduces COMMIT` then compares
 the tag's tree with the commit's and says `equal`, or lists the paths that differ. `--fetch` first fetches every
@@ -192,14 +198,14 @@ base=v1.4
 base_sha=...
 n=1
 entry.1.branch=feature/login
-entry.1.sha=...
+entry.1.sha=...                     (the commit merged; known-good: the tested commit)
 entry.1.source=local
 entry.1.for=the new login
 entry.1.state=known-good
 entry.1.test_run=ci-2026-11-20
 entry.1.tested_commit=29d92793b...  (the full sha)
 entry.1.merged=merged
-feature.login=...                   (one per entry: its branch with . for /, = its sha)
+feature.login=...                   (one per entry: its branch with . for /, = the commit merged)
 tested=...                          (the known-good entries' tested commits, space-separated)
 worktree=/home/you/.local/share/agent-worktrees/app/rhizoid/candidate-release-1
 tag=candidate/release/1

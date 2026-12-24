@@ -117,7 +117,7 @@ pub fn integration_status(
         clone.scheme(&mut out);
         clone.topics(&mut out)?;
         clone.against_origin(&mut out)?;
-        clone.assembled_tags(&mut out);
+        clone.assembled_tags(&mut out)?;
         clone.worktrees(&mut out)?;
     }
     Ok(out)
@@ -429,7 +429,7 @@ impl<'a> Clone<'a> {
 
     /// Each assembled recipe's newest tag, read back against the branches now; a tag of the assembled shape
     /// without a recipe.
-    fn assembled_tags(&self, out: &mut Vec<Finding>) {
+    fn assembled_tags(&self, out: &mut Vec<Finding>) -> Result<(), RepoError> {
         let mut newest: BTreeMap<RecipeKey, (u64, &String, Recipe)> = BTreeMap::new();
         for (tag, message) in &self.messages {
             let Some(recipe) = recipe_of(message) else { continue };
@@ -445,7 +445,7 @@ impl<'a> Clone<'a> {
             }
         }
         for (_, tag, recipe) in newest.values() {
-            out.push(self.recipe(tag, recipe));
+            out.push(self.recipe(tag, recipe)?);
         }
         if let Some(shape) = &self.edge.assembled {
             for tag in self.tags.keys().filter(|t| shape.matches(t)) {
@@ -461,17 +461,45 @@ impl<'a> Clone<'a> {
                 }
             }
         }
+        Ok(())
     }
 
-    fn recipe(&self, tag: &str, recipe: &BTreeMap<String, String>) -> Finding {
+    /// A trying entry is read against its branch's tip; a known-good one against its tested commit, which is
+    /// what assemble merges: the branch may go on past it, but must still hold it.
+    fn recipe(&self, tag: &str, recipe: &BTreeMap<String, String>) -> Result<Finding, RepoError> {
         let mut moved = Vec::new();
+        let mut untested = Vec::new();
+        let mut unknown = Vec::new();
+        let mut past = false;
         let mut i = 1;
         while let (Some(branch), Some(sha)) =
             (recipe.get(&format!("entry.{i}.branch")), recipe.get(&format!("entry.{i}.sha")))
         {
+            let tested = recipe.get(&format!("entry.{i}.tested_commit"));
+            // a tag made before assemble merged the tested commit holds the tip it took; a recipe of v0.1.1
+            // wrote the tested commit as the list had it, often a prefix
+            let at_test = tested.is_some_and(|t| sha.starts_with(t.as_str()));
+            if let Some(tested) = tested.filter(|_| !at_test) {
+                untested
+                    .push(format!("{branch} went in at {sha}, not at its tested commit {tested}"));
+            }
             match self.heads.get(branch).or_else(|| self.origin.get(branch)) {
                 Some(now) if now == sha => {}
-                Some(_) => moved.push(format!("{branch} moved")),
+                Some(now) => match tested {
+                    Some(tested) => {
+                        let held = if at_test { sha } else { tested };
+                        if !self.git.has_commit(self.repo(), held)? {
+                            unknown.push(format!("{branch}: {held} is not in the clone"));
+                        } else if self.git.is_ancestor(self.repo(), held, now)? {
+                            past = true;
+                        } else if self.git.is_shallow(self.repo())? {
+                            unknown.push(format!("{branch}: the clone is shallow, whether it holds {held} cannot be said"));
+                        } else {
+                            moved.push(format!("{branch} no longer holds its tested commit"));
+                        }
+                    }
+                    None => moved.push(format!("{branch} moved")),
+                },
                 None => moved.push(format!("{branch} is gone")),
             }
             i += 1;
@@ -480,35 +508,31 @@ impl<'a> Clone<'a> {
         // an empty list's recipe has no entry line at all, and its tag points at the base
         let alone = !recipe.keys().any(|k| k.starts_with("entry."))
             && recipe.get("base_sha").is_some_and(|sha| self.tags.get(tag) == Some(sha));
-        if i == 1 && alone {
-            self.finding(
-                Check::Recipe,
-                tag,
-                Verdict::Current,
-                format!("no entries on {base}: the base alone"),
-            )
+        let (verdict, how) = if i == 1 && alone {
+            (Verdict::Current, format!("no entries on {base}: the base alone"))
         } else if i == 1 {
-            self.finding(
-                Check::Recipe,
-                tag,
+            (
                 Verdict::MovedByHand,
                 format!("{tag}'s recipe names no entry and it is not at its base: not as rhizoid assemble writes one"),
             )
-        } else if moved.is_empty() {
-            self.finding(
-                Check::Recipe,
-                tag,
+        } else if moved.is_empty() && untested.is_empty() && !unknown.is_empty() {
+            (Verdict::NotKnownYet, unknown.join("; "))
+        } else if moved.is_empty() && untested.is_empty() {
+            let or_past = if past { ", or past its tested commit" } else { "" };
+            (
                 Verdict::Current,
-                format!("{} entries on {base}; every branch is where the tag took it", i - 1),
+                format!(
+                    "{} entries on {base}; every branch is where the tag took it{or_past}",
+                    i - 1
+                ),
             )
         } else {
-            self.finding(
-                Check::Recipe,
-                tag,
-                Verdict::Behind,
-                format!("{} since it was assembled: assemble again", moved.join(", ")),
-            )
-        }
+            if !moved.is_empty() {
+                untested.push(format!("{} since it was assembled", moved.join(", ")));
+            }
+            (Verdict::Behind, format!("{}: assemble again", untested.join("; ")))
+        };
+        Ok(self.finding(Check::Recipe, tag, verdict, how))
     }
 
     /// rhizoid's worktrees: each locked one against its tag; an unlocked one in a `rhizoid` home was left at a
