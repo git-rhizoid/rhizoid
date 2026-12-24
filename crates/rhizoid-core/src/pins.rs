@@ -798,14 +798,13 @@ pub fn bump_slice(
         &source_git.show(&format!("v{}", pin.latest), "generic")?.unwrap_or_default(),
     )
     .into_owned();
-    let escapes = |p: &str| p.starts_with('/') || p.split('/').any(|part| part == "..");
     // the pin file and the folder served from, then what follow lays and deletes, read as follow reads them
     let headers = generic
         .lines()
         .filter_map(|l| l.strip_prefix("#! pin = ").or_else(|| l.strip_prefix("#! from = ")));
     let mut named =
         headers.chain(crate::follow::listed(&generic)).chain(crate::follow::removals(&generic));
-    if let Some(bad) = named.find(|p| escapes(p)) {
+    if let Some(bad) = named.find(|p| crate::follow::leaves(p).is_some()) {
         return Ok(Bumped::Refused {
             why: format!(
                 "{} {}'s generic names {bad}, outside the follower: not laid",

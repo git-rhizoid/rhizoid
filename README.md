@@ -501,9 +501,12 @@ are kept too: texts compared
 without their trailing newlines, `generic` lines split on whitespace, and a listed file the release lacks ending it
 there with git's 128. A `generic` name, listed or removed, that is absolute or holds a `..` component is refused
 with follow.sh's words and 2 before anything is laid or removed, an own file's name too (as follow.sh does since
-idealkb 0.45.2).
+idealkb 0.45.2); so is a `#! remove = ` line whose value is empty or holds a space - a removal names one path (since
+0.46.2).
 
-Where it parts from the shell, on purpose: a marker that is a regular expression to the shell (`#! marker = a.b`) is
+Where it parts from the shell, on purpose: a last `#! remove = ` line without a newline is checked like any other
+(follow.sh's `read` drops it, so there it is not); a pin file name (`#! pin = `) that is absolute or holds `..` is
+refused the same way (follow.sh does not check it); a marker that is a regular expression to the shell (`#! marker = a.b`) is
 refused (rhizoid takes a plain word); a write that fails (a folder where a file goes) ends it with rhizoid's message
 and 2, not the shell's; bash's warning about a NUL byte in a compared file is not printed (the comparison, NULs
 dropped, is the same).

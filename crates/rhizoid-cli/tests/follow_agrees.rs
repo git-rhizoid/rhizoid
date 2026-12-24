@@ -287,7 +287,7 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             origin: None,
-            name: "a removal line the check reads as a comment still removes, its absolute name under the base",
+            name: "a removal line that reads as a comment is checked too, and refused",
             releases: kb_tools("#! remove = # gone: /bin/rhizoid-test-old.sh\nqueries/phone.sql\n"),
             base: vec![("bin/rhizoid-test-old.sh", "old\n"), ("idealkb.toml", folder_pin)],
             version: "0.2.0",
@@ -295,7 +295,7 @@ fn scenarios() -> Vec<Scenario> {
         Scenario {
             origin: None,
             name: "removed files are deleted and said, an own one too, an install script at the root; one not there is silent",
-            releases: kb_tools("#! remove = bin/old.sh queries/old.sql\n#! remove = bin/install-tad.sh\n#! remove = never/there\nqueries/phone.sql\nbin/install-ikb.sh\n"),
+            releases: kb_tools("#! remove = bin/old.sh\n#! remove = queries/old.sql\n#! remove = bin/install-tad.sh\n#! remove = never/there\nqueries/phone.sql\nbin/install-ikb.sh\n"),
             base: vec![
                 ("tad.toml", "base = \"kb\"\n"),
                 ("kb/bin/old.sh", "old\n"),
@@ -499,38 +499,77 @@ fn scenarios() -> Vec<Scenario> {
     ];
     all.extend(schema_lines);
     all.extend(tools);
-    all.extend(REFUSALS.map(|(name, generic, ..)| refusal(name, generic)));
+    all.extend(REFUSALS.map(|(name, generic, _)| refusal(name, generic)));
     all
 }
 
-/// Generic lists naming a path that climbs out of the repository or is absolute - refused since idealkb 0.45.2,
-/// before anything is laid - each with the name and why rhizoid must say, as follow.sh says them.
-const REFUSALS: [(&str, &str, &str, &str); 7] = [
-    ("a listed name climbing out", "q.sql\n../outside.sh\n", "../outside.sh", CLIMBS),
+/// Generic lists follow.sh refuses, before anything is laid: a path that climbs out of the repository or is absolute
+/// (since idealkb 0.45.2), and a removal that does not name one path (since 0.46.2) - each with the name and what
+/// follow.sh says of it. The listed names are checked first, then every removal.
+const REFUSALS: [(&str, &str, &str); 14] = [
+    (
+        "a listed name climbing out",
+        "q.sql\n../outside.sh\n",
+        "names '../outside.sh', which climbs out of the repository",
+    ),
     (
         "a climb from further down, and one that would stay inside",
         "q.sql a/../q.sql\n",
-        "a/../q.sql",
-        CLIMBS,
+        "names 'a/../q.sql', which climbs out of the repository",
     ),
-    ("a name ending in ..", "q.sql\na/..\n", "a/..", CLIMBS),
-    ("an absolute listed name", "q.sql\n/rhizoid-test.sql\n", "/rhizoid-test.sql", ABSOLUTE),
+    ("a name ending in ..", "q.sql\na/..\n", "names 'a/..', which climbs out of the repository"),
     (
-        "an absolute removal, before a climbing listed name: the first is named",
-        "#! remove = /bin/rhizoid-test-old.sh\n../q.sql\n",
-        "/bin/rhizoid-test-old.sh",
-        ABSOLUTE,
+        "an absolute listed name",
+        "q.sql\n/rhizoid-test.sql\n",
+        "names '/rhizoid-test.sql', an absolute path",
     ),
-    ("a climbing removal", "q.sql\n#! remove = old.sh ../outside.sh\n", "../outside.sh", CLIMBS),
+    (
+        "a listed name is said before a removal that comes first",
+        "#! remove = /bin/rhizoid-test-old.sh\n../q.sql\n",
+        "names '../q.sql', which climbs out of the repository",
+    ),
+    (
+        "an absolute removal",
+        "q.sql\n#! remove = /bin/rhizoid-test-old.sh\n",
+        "names '/bin/rhizoid-test-old.sh', an absolute path",
+    ),
+    (
+        "a climbing removal, after one that is fine",
+        "q.sql\n#! remove = old.sh\n#! remove = ../out/file\n",
+        "names '../out/file', which climbs out of the repository",
+    ),
     (
         "an absolute name that also climbs, an own one: said to climb",
         "q.sql\n/a/../own.sql\n",
-        "/a/../own.sql",
-        CLIMBS,
+        "names '/a/../own.sql', which climbs out of the repository",
+    ),
+    (
+        "a removal the list's check reads as a comment",
+        "q.sql\n#! remove = # x ../out/file\n",
+        "has the removal '# x ../out/file': a removal names one path",
+    ),
+    (
+        "a removal of two words",
+        "q.sql\n#! remove = fine.sh ../out/file\n",
+        "has the removal 'fine.sh ../out/file': a removal names one path",
+    ),
+    (
+        "a removal of two names that are both inside",
+        "q.sql\n#! remove = old.sh q.sql\n",
+        "has the removal 'old.sh q.sql': a removal names one path",
+    ),
+    ("an empty removal", "q.sql\n#! remove = \n", "has the removal '': a removal names one path"),
+    (
+        "a removal with a tab",
+        "q.sql\n#! remove = old.sh\t\n",
+        "has the removal 'old.sh\t': a removal names one path",
+    ),
+    (
+        "a CRLF removal",
+        "q.sql\n#! remove = old.sh\r\n",
+        "has the removal 'old.sh\r': a removal names one path",
     ),
 ];
-const CLIMBS: &str = "which climbs out of the repository";
-const ABSOLUTE: &str = "an absolute path";
 
 fn refusal(name: &'static str, generic: &'static str) -> Scenario {
     Scenario {
@@ -545,9 +584,66 @@ fn refusal(name: &'static str, generic: &'static str) -> Scenario {
     }
 }
 
+/// follow.sh 0.46.3 reads its removals with `read`, which drops a last line that has no newline: that one goes
+/// unchecked there and deletes outside the repository. rhizoid checks every removal - the one place it is stricter
+/// than the shell, so this is not in the comparison with it.
+#[test]
+fn a_last_removal_line_without_a_newline_is_refused_too() {
+    for (generic, why) in [
+        (
+            "q.sql\n#! remove = ../out/file",
+            "names '../out/file', which climbs out of the repository",
+        ),
+        (
+            "q.sql\n#! remove = # x ../out/file",
+            "has the removal '# x ../out/file': a removal names one path",
+        ),
+    ] {
+        let s = refusal("unterminated", generic);
+        let (src, a, b) = build(&s);
+        let outside = b.parent().unwrap().join("out/file");
+        write(b.parent().unwrap(), &[("out/file", "keep\n")]);
+        let out = rhizoid(&src, &b, s.version);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("follow.sh: 0.1.0's generic {why} - refused\n")
+        );
+        assert!(outside.is_file(), "nothing outside the repository removed");
+        assert_eq!(tree(&b), tree(&a), "nothing laid or removed");
+    }
+}
+
+/// follow.sh 0.46.3 does not check the pin file's name (`#! pin = `), and writes it: rhizoid refuses one that
+/// leaves the repository, so this is not in the comparison either.
+#[test]
+fn a_pin_file_named_outside_the_repository_is_refused() {
+    let elsewhere = tempdir("elsewhere");
+    let victim = elsewhere.join("Cargo.toml");
+    let absolute = victim.display().to_string();
+    for (pin, why) in [
+        (absolute.as_str(), "an absolute path"),
+        ("../escaped.toml", "which climbs out of the repository"),
+    ] {
+        write(&elsewhere, &[("Cargo.toml", "version = \"9.9.9\"\n")]);
+        let generic: &'static str = Box::leak(format!("#! pin = {pin}\nq.sql\n").into_boxed_str());
+        let s = refusal("a pin outside", generic);
+        let (src, a, b) = build(&s);
+        let out = rhizoid(&src, &b, s.version);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("follow.sh: 0.1.0's generic names '{pin}', {why} - refused\n")
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "version = \"9.9.9\"\n");
+        assert!(!b.parent().unwrap().join("escaped.toml").exists(), "nothing made outside");
+        assert_eq!(tree(&b), tree(&a), "nothing laid");
+    }
+}
+
 #[test]
 fn a_name_outside_the_repository_is_refused_before_anything_is_laid() {
-    for (name, generic, bad, why) in REFUSALS {
+    for (name, generic, why) in REFUSALS {
         let s = refusal(name, generic);
         let (src, a, b) = build(&s);
         let out = rhizoid(&src, &b, s.version);
@@ -555,7 +651,7 @@ fn a_name_outside_the_repository_is_refused_before_anything_is_laid() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{name}");
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
-            format!("follow.sh: 0.1.0's generic names '{bad}', {why} - refused\n"),
+            format!("follow.sh: 0.1.0's generic {why} - refused\n"),
             "{name}"
         );
         assert_eq!(tree(&b), tree(&a), "{name}: nothing laid or removed");

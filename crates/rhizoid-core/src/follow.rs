@@ -81,8 +81,9 @@ pub fn follow(
         .unwrap_or_default();
     let is_own = |f: &str| pin_text.as_deref().is_some_and(|t| reads_as_own(t, f));
     // refused before anything is laid or removed, an own file's name too
-    if let Some((f, why)) = outside(&generic) {
-        let complaint = format!("follow.sh: {version}'s generic names '{f}', {why} - refused");
+    // follow.sh does not check the pin's name and writes it; an absolute one would leave `root.join` behind
+    if let Some(why) = refusal(&generic).or_else(|| leaves(&pin_name)) {
+        let complaint = format!("follow.sh: {version}'s generic {why} - refused");
         return Ok(refused(String::new(), complaint, 2));
     }
 
@@ -225,36 +226,50 @@ pub fn follow(
 }
 
 /// Where file `f` is laid: under the base folder, except the install scripts - the repository's tooling, at its root
-/// `bin/` where `tad init` puts them. A name starting at `/` stays under that folder, as the shell's `"$bd/$f"` does:
-/// `outside` does not see the words of a `#! remove = #...` line, which are removed all the same.
+/// `bin/` where `tad init` puts them.
 fn lands_in(root: &Path, base: &Path, f: &str) -> std::path::PathBuf {
     let folder = match f {
         "bin/install-ikb.sh" | "bin/install-tad.sh" => root,
         _ => base,
     };
-    folder.join(f.trim_start_matches('/'))
+    folder.join(f)
 }
 
-/// The first name a source's `generic` gives, listed or removed, that would leave the repository, and why - as
-/// follow.sh since idealkb 0.45.2 reads them (`sed 's/^#! remove = //'`, comments out, then its word split): a `..`
-/// component is said before a leading `/`.
-fn outside(generic: &str) -> Option<(&str, &'static str)> {
-    raw_lines(generic)
-        .map(|l| l.strip_prefix("#! remove = ").unwrap_or(l))
-        .filter(|l| is_entry(l))
-        .flat_map(words)
-        .find_map(|f| {
-            if f.split('/').any(|part| part == "..") {
-                Some((f, "which climbs out of the repository"))
+/// What follow.sh since idealkb 0.46.2 refuses a source's `generic` for, in its words: first a listed name that
+/// would leave the repository, then each `#! remove = ` value, which names one path and stays inside it too. Every
+/// removal is checked, a last line without a newline also - follow.sh's `read` drops that one.
+fn refusal(generic: &str) -> Option<String> {
+    listed(generic).find_map(leaves).or_else(|| {
+        removal_values(generic).find_map(|value| {
+            if value.is_empty() || value.contains(is_space) {
+                Some(format!("has the removal '{value}': a removal names one path"))
             } else {
-                f.starts_with('/').then_some((f, "an absolute path"))
+                leaves(value)
             }
         })
+    })
 }
 
-/// A line that is neither empty nor a comment (`grep -vE '^[[:space:]]*(#|$)'`) - space and `#` are ASCII's alone.
+/// Why the path `f` would leave the repository, if it would: a `..` component is said before a leading `/`.
+pub(crate) fn leaves(f: &str) -> Option<String> {
+    let why = if f.split('/').any(|part| part == "..") {
+        "which climbs out of the repository"
+    } else if f.starts_with('/') {
+        "an absolute path"
+    } else {
+        return None;
+    };
+    Some(format!("names '{f}', {why}"))
+}
+
+/// The shell's `[[:space:]]`: ASCII's alone.
+fn is_space(c: char) -> bool {
+    c.is_ascii_whitespace() || c == '\x0b'
+}
+
+/// A line that is neither empty nor a comment (`grep -vE '^[[:space:]]*(#|$)'`).
 fn is_entry(line: &str) -> bool {
-    let t = line.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    let t = line.trim_start_matches(is_space);
     !(t.is_empty() || t.starts_with('#'))
 }
 
@@ -265,7 +280,12 @@ pub(crate) fn listed(generic: &str) -> impl Iterator<Item = &str> {
 
 /// The files a source's `generic` says its release no longer carries: the words of its `#! remove = ` lines.
 pub(crate) fn removals(generic: &str) -> impl Iterator<Item = &str> {
-    raw_lines(generic).filter_map(|l| l.strip_prefix("#! remove = ")).flat_map(words)
+    removal_values(generic).flat_map(words)
+}
+
+/// What follows `#! remove = ` on each line that starts so.
+fn removal_values(generic: &str) -> impl Iterator<Item = &str> {
+    raw_lines(generic).filter_map(|l| l.strip_prefix("#! remove = "))
 }
 
 /// A line's words as the shell splits them.
