@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.5.4](https://github.com/git-rhizoid/rhizoid/compare/v0.5.3...v0.5.4) - 2026-12-24
+
+### Fixed
+
+- *(assemble)* a known-good entry merges its tested commit, not its branch tip ([#109](https://github.com/git-rhizoid/rhizoid/pull/109))
+
 ## [0.5.3](https://github.com/git-rhizoid/rhizoid/compare/v0.5.2...v0.5.3) - 2026-12-24
 
 ### Added
