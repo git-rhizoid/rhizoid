@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.5.3](https://github.com/git-rhizoid/rhizoid/compare/v0.5.2...v0.5.3) - 2026-12-24
+
+### Added
+
+- *(bump)* a slice bump's commit names what it takes out on Takes-out lines ([#106](https://github.com/git-rhizoid/rhizoid/pull/106))
+
 ## [0.5.2](https://github.com/git-rhizoid/rhizoid/compare/v0.5.1...v0.5.2) - 2026-12-23
 
 ### Added
