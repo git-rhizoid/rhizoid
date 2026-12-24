@@ -2,6 +2,9 @@
 
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 fn check(graph: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rhizoid"))
         .args(["check", "--graph"])
@@ -28,8 +31,7 @@ fn a_graph_this_version_reads_passes_with_what_it_holds() {
 
 #[test]
 fn a_field_this_version_does_not_know_is_refused_by_name() {
-    let dir = std::env::temp_dir().join(format!("rhizoid-check-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("check");
     let graph = dir.join("graph.toml");
     let text = std::fs::read_to_string(example("linux-phone-oco.graph.toml")).unwrap();
     std::fs::write(&graph, format!("{text}\n[[later]]\nwhat = \"a field from a newer rhizoid\"\n"))
@@ -53,8 +55,7 @@ fn a_missing_graph_file_cannot_be_read() {
 
 #[test]
 fn a_value_status_or_bump_would_refuse_is_refused_here() {
-    let dir = std::env::temp_dir().join(format!("rhizoid-check-values-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("check-values");
     let text = std::fs::read_to_string(example("linux-phone-oco.graph.toml")).unwrap();
     let pins =
         "\n[[pins]]\nfollower = \"grenudi/lab-machine\"\nfile = \"lab.toml\"\ntable = \"tools\"\n";

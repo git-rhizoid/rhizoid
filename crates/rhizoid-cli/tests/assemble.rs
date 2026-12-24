@@ -4,18 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_rhizoid")
 }
 
-fn tempdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-assemble-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::canonicalize(dir).unwrap()
+fn tempdir() -> TestDir {
+    TestDir::new("assemble")
 }
 
 const IDENTITY: [(&str, &str); 4] = [
@@ -102,7 +99,7 @@ state = "trying"
 
 /// The world: a clone `linux` with tag v1 and three topics, the list file, and the worktree home.
 struct World {
-    root: PathBuf,
+    root: TestDir,
     repo: PathBuf,
     lists: PathBuf,
 }

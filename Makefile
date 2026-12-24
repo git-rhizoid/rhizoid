@@ -11,7 +11,8 @@ land-check: $(TOOLS)/mold/ld.mold $(TOOLS)/msrv/bin/cargo
 	command -v ld.mold
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
-	cargo test --workspace --all-features --locked
+	# the tests get an empty temp folder of their own; rmdir fails the check if anything is left in it, pass or fail
+	T=$$(mktemp -d) && { TMPDIR="$$T" cargo test --workspace --all-features --locked; s=$$?; rmdir "$$T" && exit $$s; }
 	RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features --locked
 	PATH="$(TOOLS)/msrv/bin:$$PATH" CARGO_TARGET_DIR="$${CARGO_TARGET_DIR:-target}/msrv" cargo build --workspace --all-features --locked
 

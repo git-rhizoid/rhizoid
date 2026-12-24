@@ -16,12 +16,14 @@ mod places;
 mod refused;
 mod remove;
 mod spec;
+#[path = "../support/mod.rs"]
+mod support;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use support::TestDir;
 
 /// A file's content that says: this release deletes it.
 pub const DELETED: &str = "\u{0}deleted";
@@ -32,7 +34,7 @@ pub const OUTSIDE: &[(&str, &str)] =
 
 /// A source repository `src` and a follower `repo`, in a folder of their own that goes when the test ends.
 pub struct World {
-    root: PathBuf,
+    root: TestDir,
     pub src: PathBuf,
     pub repo: PathBuf,
 }
@@ -62,16 +64,7 @@ impl World {
         releases: &[(&str, &[(&str, &str)])],
         base: &[(&str, &str)],
     ) -> Self {
-        static MADE: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "rhizoid-follow-{}-{}",
-            std::process::id(),
-            MADE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let root = std::fs::canonicalize(root).unwrap();
-        // made first, so that the folder goes even when what follows panics
+        let root = TestDir::new("follow");
         let world = Self { src: root.join("src"), repo: root.join("repo"), root };
         let Self { src, repo, .. } = &world;
         std::fs::create_dir_all(src).unwrap();
@@ -137,12 +130,6 @@ impl World {
     #[track_caller]
     pub fn holds(&self, files: &[(&str, &str)]) {
         assert_eq!(self.tree(), owned(files));
-    }
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 

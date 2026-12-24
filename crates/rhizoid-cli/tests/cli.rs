@@ -4,18 +4,15 @@
 
 use std::process::Command;
 
+mod support;
+use support::TestDir;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_rhizoid")
 }
 
-fn tempdir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-cli-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn tempdir() -> TestDir {
+    TestDir::new("cli")
 }
 
 #[test]

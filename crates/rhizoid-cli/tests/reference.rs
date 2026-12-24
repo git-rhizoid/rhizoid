@@ -4,6 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
@@ -23,7 +26,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 struct World {
-    root: PathBuf,
+    root: TestDir,
     clone: PathBuf,
     graph: PathBuf,
     build: String,
@@ -31,11 +34,7 @@ struct World {
 }
 
 fn world() -> World {
-    let root = std::env::temp_dir().join(format!(
-        "rhizoid-reference-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let root = TestDir::new("reference");
     let up = root.join("upstream");
     std::fs::create_dir_all(&up).unwrap();
     git(&up, &["init", "-q", "-b", "main"]);

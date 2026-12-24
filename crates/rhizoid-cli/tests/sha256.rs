@@ -23,14 +23,11 @@ const PACK_EDGE: &str = "pin = \"device.toml\"\nkey = \"procedures.pack.osfact\"
     { key = \"procedures.pack.osfact_sha256\", asset = \"osfact-x86_64\" },\n\
     { key = \"procedures.pack.distribution_sha256\", path = \"osfact/distribution.toml\" },\n]\n";
 
-fn tempdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-sha256-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::canonicalize(dir).unwrap()
+mod support;
+use support::TestDir;
+
+fn tempdir() -> TestDir {
+    TestDir::new("sha256")
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -84,7 +81,7 @@ fn packed(n: usize) -> String {
 }
 
 struct World {
-    root: PathBuf,
+    root: TestDir,
     lab: PathBuf,
     graph: PathBuf,
     path: String,

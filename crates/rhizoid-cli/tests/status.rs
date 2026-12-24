@@ -4,18 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_rhizoid")
 }
 
-fn tempdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-status-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn tempdir() -> TestDir {
+    TestDir::new("status")
 }
 
 fn git(dir: &Path, args: &[&str]) {

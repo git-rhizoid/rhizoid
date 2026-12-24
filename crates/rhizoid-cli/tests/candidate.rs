@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 const IDENTITY: [(&str, &str); 4] = [
     ("GIT_AUTHOR_NAME", "t"),
     ("GIT_AUTHOR_EMAIL", "t@example.com"),
@@ -42,7 +45,7 @@ fn lists(branches: &[&str]) -> String {
 }
 
 struct World {
-    root: PathBuf,
+    root: TestDir,
     repo: PathBuf,
     origin: PathBuf,
 }
@@ -50,13 +53,7 @@ struct World {
 /// A clone with release v1, a bare origin holding `main`, the proven tag [`PROVEN`] pushed, and `topic/c` here
 /// alone, which the candidate takes.
 fn world() -> World {
-    let root = std::env::temp_dir().join(format!(
-        "rhizoid-candidate-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    let root = std::fs::canonicalize(root).unwrap();
+    let root = TestDir::new("candidate");
     let repo = root.join("acme/linux");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);

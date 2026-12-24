@@ -4,18 +4,15 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod support;
+use support::TestDir;
+
 fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_rhizoid")
 }
 
-fn tempdir() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rhizoid-bump-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::canonicalize(dir).unwrap()
+fn tempdir() -> TestDir {
+    TestDir::new("bump")
 }
 
 const IDENTITY: [(&str, &str); 4] = [
@@ -57,7 +54,7 @@ fn repo(dir: &Path, files: &[(&str, &str)], tags: &[&str]) {
 const CARGO: &str = "[dependencies]\nlpoco-attended = { git = \"https://example.org/lab-tools\", tag = \"lpoco-attended-v0.1.0\" }\n";
 
 struct World {
-    root: PathBuf,
+    root: TestDir,
     lab: PathBuf,
     bare: PathBuf,
     graph: PathBuf,
