@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.6.2](https://github.com/git-rhizoid/rhizoid/compare/v0.6.1...v0.6.2) - 2026-12-24
+
+### Fixed
+
+- *(follow)* write nothing outside the repository or into .git, as follow.sh since idealkb 0.46.6 ([#120](https://github.com/git-rhizoid/rhizoid/pull/120))
+
 ## [0.6.1](https://github.com/git-rhizoid/rhizoid/compare/v0.6.0...v0.6.1) - 2026-12-24
 
 ### Fixed
