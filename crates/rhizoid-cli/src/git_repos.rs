@@ -2,6 +2,8 @@
 //! (the `auth-via-gh` decision). Everything it does is a read; `--fetch` only brings a clone's refs up to date.
 //! Git runs with `LC_ALL=C`, so what it says on stderr is what this reads it as.
 
+use crate::git_cli::{parse_marks, MARK_FORMAT};
+use rhizoid_core::candidate::{Mark, MARKS};
 use rhizoid_core::graph::{Reference, Remote, RepoName, SumOf};
 use rhizoid_core::{
     Check, Finding, Graph, IntegrationReads, Level, RefRead, RepoError, Repos, Verdict, Worktree,
@@ -568,6 +570,10 @@ impl IntegrationReads for GitRepos<'_> {
             &["describe", "--tags", "--abbrev=0", "--match", &pattern, rev],
         )?;
         Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    fn hold_marks(&self, repo: &RepoName) -> Result<Vec<Mark>, RepoError> {
+        Ok(parse_marks(&self.read(repo, &["for-each-ref", MARK_FORMAT, MARKS])?))
     }
 
     fn tag_messages(&self, repo: &RepoName) -> Result<Vec<(String, String)>, RepoError> {

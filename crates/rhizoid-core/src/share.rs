@@ -3,6 +3,7 @@
 //! never moved, and then nothing at all is pushed, so `origin` never has a tag without the branches it names.
 
 use crate::assemble::{AssembleError, Report};
+use crate::candidate;
 use crate::integration::is_release;
 use crate::ports::{BranchSource, GitPort};
 use serde::Serialize;
@@ -145,35 +146,56 @@ pub fn share(
     release_prefixes: &[String],
 ) -> Result<Push, AssembleError> {
     let wanted = wanted(git, report, tag, release_prefixes)?;
+    let holds = candidate::holds(git)?;
     let theirs = git.remote_refs(SHARE_REMOTE).map_err(|e| {
         AssembleError(format!("{tag} is made, but {SHARE_REMOTE} could not be asked: {e}"))
     })?;
-    let mut refs: Vec<SharedRef> = wanted
-        .into_iter()
-        .map(|w| {
-            let origin = theirs.get(&w.name);
-            let (state, finding) = match origin {
-                Some(o) if *o == w.sha => (PushState::Held, None),
-                Some(o) => (
-                    PushState::Refused,
-                    Some(format!(
-                        "{}: {SHARE_REMOTE} holds {o}, this clone {}; never moved, so nothing was pushed",
-                        w.name, w.sha
-                    )),
-                ),
-                None if w.tracked_only => (
-                    PushState::Refused,
-                    Some(format!(
-                        "{}: {SHARE_REMOTE} no longer has it and this clone has no branch of that name ({} as last fetched); not made again, so nothing was pushed",
-                        w.name, w.sha
-                    )),
-                ),
-                None => (PushState::Pushed, None),
-            };
-            let origin = origin.filter(|o| **o != w.sha).cloned();
-            SharedRef { name: w.name, sha: w.sha, state, origin, finding }
-        })
-        .collect();
+    let mut refs: Vec<SharedRef> = Vec::new();
+    for w in wanted {
+        let origin = theirs.get(&w.name);
+        let tag_name = w.name.strip_prefix("refs/tags/");
+        // the held tag itself, or what would take its content out with it
+        let mut held = tag_name.and_then(|t| holds.get(t)).filter(|h| h.is_held());
+        if held.is_none() && origin != Some(&w.sha) {
+            held = candidate::carried(git, &holds, &w.sha, tag_name.is_some())?;
+        }
+        let (state, finding) = match (held, origin) {
+            (Some(h), _) => (
+                PushState::Refused,
+                Some(format!(
+                    "{}: {} held back as a candidate since {} ({}), so nothing was pushed; after it passes: rhizoid assemble --release {}",
+                    w.name,
+                    if tag_name == Some(h.tag.as_str()) {
+                        "it is".to_string()
+                    } else {
+                        format!("it has the content of {}, which is", h.tag)
+                    },
+                    h.since,
+                    h.why,
+                    h.tag
+                )),
+            ),
+            (None, Some(o)) if *o == w.sha => (PushState::Held, None),
+            (None, Some(o)) => (
+                PushState::Refused,
+                Some(format!(
+                    "{}: {SHARE_REMOTE} holds {o}, this clone {}; never moved, so nothing was pushed",
+                    w.name, w.sha
+                )),
+            ),
+            (None, None) if w.tracked_only => (
+                PushState::Refused,
+                Some(format!(
+                    "{}: {SHARE_REMOTE} no longer has it and this clone has no branch of that name ({} as last fetched); not made again, so nothing was pushed",
+                    w.name, w.sha
+                )),
+            ),
+            (None, None) => (PushState::Pushed, None),
+        };
+        let origin = origin.filter(|o| **o != w.sha).cloned();
+        refs.push(SharedRef { name: w.name, sha: w.sha, state, origin, finding });
+    }
+
     let refused = refs.iter().any(|r| r.state == PushState::Refused);
     if refused {
         for r in refs.iter_mut().filter(|r| r.state == PushState::Pushed) {

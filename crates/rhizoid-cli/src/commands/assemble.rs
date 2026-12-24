@@ -4,6 +4,7 @@
 
 use crate::git_cli::GitCli;
 use rhizoid_core::assemble::{assemble, Ask as CoreAsk, Lists, Report};
+use rhizoid_core::candidate::{drop_candidate, hold, release, Why};
 use rhizoid_core::share::share;
 use std::path::{Component, Path, PathBuf};
 
@@ -26,6 +27,38 @@ pub struct Ask {
     pub graph: Option<PathBuf>,
     /// Push the tag, the base and the entries' branches to the clone's `origin`, never moving one it holds.
     pub push: bool,
+    /// Why the tag made is held back as a candidate, when it is to be.
+    pub hold: Option<Why>,
+}
+
+/// What is done to a tag held, or to be held, as a candidate.
+pub enum Candidate {
+    Hold { tag: String, why: Why },
+    Release { tag: String, why: Option<Why> },
+    Drop { tag: String, force: bool },
+}
+
+/// `assemble --hold --tag`, `--release` and `--drop`; print what was done.
+pub fn candidate(repo: &Path, of: &Candidate) -> Result<(), String> {
+    let git = GitCli::new(repo);
+    rhizoid_core::candidate::prune(&git).map_err(|e| e.to_string())?;
+    let report = match of {
+        Candidate::Hold { tag, why } => {
+            let h = hold(&git, tag, why).map_err(|e| e.to_string())?;
+            format!("held={tag}\nsince={}\nwhy={}\n", h.since, h.why)
+        }
+        Candidate::Release { tag, why } => {
+            let h = release(&git, tag, why.as_ref()).map_err(|e| e.to_string())?;
+            let r = h.released.ok_or_else(|| format!("{tag} is still held"))?;
+            let why = r.why.map_or_else(String::new, |w| format!("released_why={w}\n"));
+            format!("released={tag}\nsince={}\nreleased_at={}\n{why}", h.since, r.at)
+        }
+        Candidate::Drop { tag, force } => {
+            drop_candidate(&git, tag, *force).map_err(|e| e.to_string())?;
+            format!("dropped={tag}\n")
+        }
+    };
+    crate::commands::status::write_report(&mut std::io::stdout().lock(), &report)
 }
 
 /// The agent worktree home when `AGENT_WORKTREES` is not set: `~/.local/share/agent-worktrees`.
@@ -80,6 +113,7 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
             fetch: ask.fetch,
             reproduces: ask.reproduces.as_deref(),
             references: &references,
+            hold: ask.hold.as_ref(),
         },
     )
     .map_err(|e| e.to_string())?;

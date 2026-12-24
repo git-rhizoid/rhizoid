@@ -20,6 +20,8 @@ pub enum Verdict {
     PatchedToWorktree,
     /// What others need of it is only in this clone: `origin` lacks a branch or tag a list's tag names.
     LocalOnly,
+    /// A tag held back as a candidate, and what only it names, kept in this clone on purpose: never drift.
+    Held,
 }
 
 impl Verdict {
@@ -32,6 +34,7 @@ impl Verdict {
             Verdict::NotKnownYet => "not-known-yet",
             Verdict::PatchedToWorktree => "patched-to-worktree",
             Verdict::LocalOnly => "local-only",
+            Verdict::Held => "held",
         }
     }
 }
@@ -135,7 +138,7 @@ impl Finding {
     /// Whether this is drift nothing yet answers: behind, or moved by hand with no item carrying it.
     pub fn is_drift(&self) -> bool {
         match self.verdict {
-            Verdict::Current | Verdict::NotKnownYet => false,
+            Verdict::Current | Verdict::NotKnownYet | Verdict::Held => false,
             Verdict::Behind | Verdict::PatchedToWorktree | Verdict::LocalOnly => true,
             Verdict::MovedByHand => self.carried_by.is_none(),
         }
@@ -180,8 +183,12 @@ pub fn summary(findings: &[Finding]) -> String {
         0 => String::new(),
         k => format!(", {k} local only"),
     };
+    let held = match n(Verdict::Held) {
+        0 => String::new(),
+        k => format!(", {k} held"),
+    };
     format!(
-        "{} checks: {} current, {} behind, {} moved by hand{local}{patched}{unknown} ({} drift)",
+        "{} checks: {} current, {} behind, {} moved by hand{local}{held}{patched}{unknown} ({} drift)",
         findings.len(),
         n(Verdict::Current),
         n(Verdict::Behind),

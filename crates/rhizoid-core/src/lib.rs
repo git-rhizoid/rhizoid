@@ -3,6 +3,7 @@
 //! actually talks to a person or a shell.
 
 pub mod assemble;
+pub mod candidate;
 pub mod cutting;
 pub mod edges;
 pub mod finding;

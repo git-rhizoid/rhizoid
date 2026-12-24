@@ -4,6 +4,7 @@
 
 use crate::git_repos::failure;
 use rhizoid_core::assemble::LOCK_REASON_PREFIX;
+use rhizoid_core::candidate::{Mark, MARKS};
 use rhizoid_core::{
     BranchSource, CommandPort, FormatPatch, GitPort, MergeResult, PortError, RebaseResult, Worktree,
 };
@@ -52,6 +53,21 @@ impl GitCli {
         let out = self.run(dir, &["rev-parse", "-q", "--verify", &format!("{rev}^{{commit}}")])?;
         Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
     }
+}
+
+/// How `for-each-ref` prints a mark, for [`parse_marks`].
+pub const MARK_FORMAT: &str = "--format=%(refname)%00%(committerdate:iso-strict)%00%(contents)%00";
+
+/// The marks `for-each-ref` printed with [`MARK_FORMAT`]: each record ended by NUL and git's newline.
+pub fn parse_marks(out: &str) -> Vec<Mark> {
+    out.split("\0\n")
+        .filter_map(|record| {
+            let mut f = record.splitn(3, '\0');
+            let tag = f.next()?.strip_prefix(MARKS)?.to_string();
+            let date = f.next()?.to_string();
+            Some(Mark { tag, date, message: f.next()?.to_string() })
+        })
+        .collect()
 }
 
 fn lines(s: &str) -> Vec<String> {
@@ -112,6 +128,22 @@ impl GitPort for GitCli {
         args.push(remote);
         args.extend(specs.iter().map(String::as_str));
         self.ok(&args).map(drop)
+    }
+
+    fn hold_marks(&self) -> Result<Vec<Mark>, PortError> {
+        Ok(parse_marks(&self.ok(&["for-each-ref", MARK_FORMAT, MARKS])?))
+    }
+
+    fn write_mark(&self, tag: &str, message: &str) -> Result<(), PortError> {
+        // the empty tree: stdin is null
+        let tree = self.ok(&["mktree"])?;
+        let commit =
+            self.ok(&["-c", "commit.gpgSign=false", "commit-tree", tree.trim(), "-m", message])?;
+        self.ok(&["update-ref", &format!("{MARKS}{tag}"), commit.trim()]).map(drop)
+    }
+
+    fn delete_mark(&self, tag: &str) -> Result<(), PortError> {
+        self.ok(&["update-ref", "-d", &format!("{MARKS}{tag}")]).map(drop)
     }
 
     fn worktrees(&self) -> Result<Vec<Worktree>, PortError> {

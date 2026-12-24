@@ -88,7 +88,7 @@ rhizoid status [--graph FILE] [--root DIR] [--fetch] [--json]
 One read-only report over the edges a graph file names (`examples/linux-phone-oco.graph.toml` is one): which
 repositories follow which source, and what a source's tags look like. Each follower's own pin files, read at
 `origin/main` of its clone under `--root` (`~/Projects`), say the rest. Every check is `current`, `behind`,
-`moved-by-hand`, `local-only` (see `branch-origin` and `tag-origin` below) or `patched-to-worktree` (a tool pin whose follower builds against a worktree: see use-worktree), and
+`moved-by-hand`, `local-only` (see `branch-origin` and `tag-origin` below), `held` (a tag held back as a candidate, see assemble; never drift) or `patched-to-worktree` (a tool pin whose follower builds against a worktree: see use-worktree), and
 how; it ends 0 when nothing is drift, 1 when something is, 2 when a clone or remote could not be
 read. `tests/agree-with-graph-drift.sh` runs it against the shell it replaces, `graph-drift.sh` of
 `linux-phone-oco/docs`, on the real graph and compares them edge by edge.
@@ -254,6 +254,31 @@ be asked or the push fails, the report is printed and it ends 2.
 **Worktrees end** with `rhizoid assemble --done TAG`: it removes the worktree assemble locked for TAG, refused when the
 worktree has changes (or cannot be read) unless `--force`. The tag stays. A large tree is gigabytes checked out, so end
 one as soon as what was built from it is built.
+
+**A candidate is held back** - a tag being tried, not to be shared until it passed. `--hold --why TEXT` holds the tag
+this run results in from the moment it is made; `--hold --tag TAG --why TEXT` holds one already there. A held tag is
+`held` in `rhizoid status` (since when and why; never drift, and so is a branch only it names, also while ahead of
+`origin`'s), and `--push` refuses it, pushing nothing of its list - and so it refuses whatever would take the held
+tag's content out with it: a ref whose history holds its commit, or a tag of the same tree (a held tag that is its base
+alone holds nothing of its own). A hold that cannot be made (no reason, or `origin` already has a tag of the name the
+run would make) makes no tag. When it passed, `--release TAG [--why TEXT]` lets it go - the next `--push` shares it, and
+status and the report keep since when it was held, when it was let go and why (`held.since`, `held.why`,
+`held.released`, `held.released_why`). When it did not, `--drop TAG` removes its worktree, its tag and its hold, so the
+number is free again (`--force` for a worktree with changes). A tag `origin` already has as that object cannot be held,
+and a held tag that is on `origin` all the same, or whose name `origin` has another tag of, is `moved-by-hand`. These
+verbs take none of an assembling run's arguments.
+
+```
+rhizoid assemble --hold --tag TAG --why TEXT [--repo DIR]
+rhizoid assemble --release TAG [--why TEXT] [--repo DIR]
+rhizoid assemble --drop TAG [--force] [--repo DIR]
+```
+
+The hold is a ref of the clone, `refs/rhizoid/hold/TAG`: a commit saying why (its date says since when), naming the tag
+object it holds. It is never pushed by rhizoid, so it holds only in the clone it was set in, and a `git push` of the tag
+by hand is not stopped (status says it). A tag deleted by hand takes no hold to the next tag of its name; the next
+`rhizoid assemble` removes the ref left behind. (The `held` of a `--push` report is another thing: `origin` already
+holds that ref.)
 
 **Its report** is `key=value` lines, or the same as JSON with `--json`; a field added later is a new key:
 

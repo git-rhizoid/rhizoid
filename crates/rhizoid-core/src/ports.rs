@@ -64,6 +64,15 @@ pub trait GitPort {
     /// A tag's object sha and its message (empty for a lightweight tag).
     fn tag_object(&self, name: &str) -> Result<(String, String), PortError>;
 
+    /// The marks of the tags held back as candidates ([`crate::candidate::MARKS`]).
+    fn hold_marks(&self) -> Result<Vec<crate::candidate::Mark>, PortError>;
+
+    /// Write `tag`'s mark: a commit of the empty tree with `message`, under [`crate::candidate::MARKS`].
+    fn write_mark(&self, tag: &str, message: &str) -> Result<(), PortError>;
+
+    /// Remove `tag`'s mark.
+    fn delete_mark(&self, tag: &str) -> Result<(), PortError>;
+
     /// The clone's worktrees.
     fn worktrees(&self) -> Result<Vec<crate::integration::Worktree>, PortError>;
 

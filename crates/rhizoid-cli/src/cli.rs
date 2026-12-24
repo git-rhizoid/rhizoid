@@ -141,7 +141,53 @@ contract! {
         default: Some(false),
         subcommands: &[Command::Assemble],
         arg: Some(Arg::long("force")),
-        summary: "assemble --done: remove the worktree even with changes in it.",
+        summary: "assemble --done and --drop: remove the worktree even with changes in it.",
+        ..Input::EMPTY
+    };
+
+    HOLD: bool, Command = Input {
+        key: "hold",
+        ty: Type::Bool,
+        default: Some(false),
+        subcommands: &[Command::Assemble],
+        arg: Some(Arg::long("hold")),
+        summary: "assemble: hold a tag back as a candidate (--why says why) - the one assembled, or with --tag one there already. status says held, --push refuses it until --release.",
+        ..Input::EMPTY
+    };
+
+    TAG: String, Command = Input {
+        key: "tag",
+        ty: Type::String,
+        subcommands: &[Command::Assemble],
+        arg: Some(Arg { value_name: "TAG", ..Arg::long("tag") }),
+        summary: "assemble --hold: the tag to hold, one there already.",
+        ..Input::EMPTY
+    };
+
+    WHY: String, Command = Input {
+        key: "why",
+        ty: Type::String,
+        subcommands: &[Command::Assemble],
+        arg: Some(Arg { value_name: "TEXT", ..Arg::long("why") }),
+        summary: "assemble --hold: why the tag is held (required); --release: why it may be shared now, such as the run that proved it.",
+        ..Input::EMPTY
+    };
+
+    RELEASE: String, Command = Input {
+        key: "release",
+        ty: Type::String,
+        subcommands: &[Command::Assemble],
+        arg: Some(Arg { value_name: "TAG", ..Arg::long("release") }),
+        summary: "Let a held tag go (--why says why): --push shares it from now on.",
+        ..Input::EMPTY
+    };
+
+    DROP: String, Command = Input {
+        key: "drop",
+        ty: Type::String,
+        subcommands: &[Command::Assemble],
+        arg: Some(Arg { value_name: "TAG", ..Arg::long("drop") }),
+        summary: "Remove a held candidate: its worktree, its tag and its hold.",
         ..Input::EMPTY
     };
 

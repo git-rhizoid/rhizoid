@@ -15,6 +15,7 @@ use argenv_resolve::generate::{self, Program, Shell};
 use argenv_resolve::{lint, InputResolveExt, LintPolicy, Resolution, Severity};
 use cli::{Command, Contract};
 use commands::status::Ask;
+use rhizoid_core::candidate::Why;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -98,6 +99,7 @@ enum Request {
     Check { graph: PathBuf, json: bool },
     Assemble(commands::assemble::Ask),
     AssembleDone { tag: String, repo: PathBuf, force: bool },
+    Candidate { repo: PathBuf, of: commands::assemble::Candidate },
     SendBack(commands::send_back::Ask),
     Bump(commands::bump::Ask),
     Follow(commands::follow::Ask),
@@ -109,6 +111,95 @@ enum Request {
 
 fn current_dir() -> Result<PathBuf, String> {
     std::env::current_dir().map_err(|e| format!("cannot read the current folder: {e}"))
+}
+
+/// `assemble`: the list assembled, or one of the things done to a tag assembled before.
+fn assemble_request(r: &Resolution) -> Result<Request, String> {
+    let done = Contract::DONE.get_from(r).filter(|s| !s.is_empty());
+    let release = Contract::RELEASE.get_from(r).filter(|s| !s.is_empty());
+    let drop = Contract::DROP.get_from(r).filter(|s| !s.is_empty());
+    let tag = Contract::TAG.get_from(r).filter(|s| !s.is_empty());
+    let why = Contract::WHY.get_from(r).filter(|s| !s.is_empty());
+    let hold = Contract::HOLD.get_from(r).unwrap_or(false);
+    let force = Contract::FORCE.get_from(r).unwrap_or(false);
+    let push = Contract::PUSH.get_from(r).unwrap_or(false);
+    let repo = || -> Result<PathBuf, String> {
+        match Contract::REPO.get_from(r).filter(|s| !s.is_empty()) {
+            Some(d) => Ok(d.into()),
+            None => current_dir(),
+        }
+    };
+    if [done.is_some(), release.is_some(), drop.is_some(), hold].iter().filter(|v| **v).count() > 1
+    {
+        return Err("assemble takes one of --done, --hold, --release and --drop".to_string());
+    }
+    if tag.is_some() && !hold {
+        return Err("--tag names the tag to --hold".to_string());
+    }
+    if why.is_some() && !hold && release.is_none() {
+        return Err("--why goes with --hold or --release".to_string());
+    }
+    if hold && why.is_none() {
+        return Err("--hold needs --why TEXT".to_string());
+    }
+    // a verb on a tag made before takes none of what an assembling run does
+    if release.is_some() || drop.is_some() || tag.is_some() {
+        let given = [
+            ("a list name", Contract::LIST.get_from(r).is_some()),
+            ("--push", push),
+            ("--json", Contract::JSON.get_from(r).unwrap_or(false)),
+            ("--fetch", Contract::FETCH.get_from(r).unwrap_or(false)),
+            ("--worktree", Contract::WORKTREE.get_from(r).is_some()),
+            ("--reproduces", Contract::REPRODUCES.get_from(r).is_some()),
+            ("--force", force && drop.is_none()),
+        ];
+        if let Some((what, _)) = given.iter().find(|(_, given)| *given) {
+            return Err(format!("{what} does not go with --release, --drop or --hold --tag"));
+        }
+    }
+    let why = why.map(|w| Why::parse(&w)).transpose()?;
+    use commands::assemble::Candidate;
+    let candidate =
+        |of: Candidate| -> Result<Request, String> { Ok(Request::Candidate { repo: repo()?, of }) };
+    if let Some(tag) = done {
+        return Ok(Request::AssembleDone { tag, repo: repo()?, force });
+    }
+    if let Some(tag) = release {
+        return candidate(Candidate::Release { tag, why });
+    }
+    if let Some(tag) = drop {
+        return candidate(Candidate::Drop { tag, force });
+    }
+    if let (Some(tag), Some(why)) = (tag, &why) {
+        return candidate(Candidate::Hold { tag, why: why.clone() });
+    }
+    if hold && push {
+        return Err("--hold and --push contradict each other: a held tag is not shared".to_string());
+    }
+    Ok(Request::Assemble(commands::assemble::Ask {
+        list: Contract::LIST.get_from(r).ok_or("assemble needs the name of a list")?,
+        lists: Contract::LISTS
+            .get_from(r)
+            .filter(|s| !s.is_empty())
+            .ok_or("assemble needs the list file: --lists FILE, or RHIZOID_LISTS")?
+            .into(),
+        repo: repo()?,
+        worktrees: match Contract::AGENT_WORKTREES.get_from(r).filter(|s| !s.is_empty()) {
+            Some(d) => d.into(),
+            None => commands::assemble::default_worktrees(Contract::HOME.get_from(r).as_deref())?,
+        },
+        worktree: Contract::WORKTREE.get_from(r).filter(|s| !s.is_empty()).map(Into::into),
+        fetch: Contract::FETCH.get_from(r).unwrap_or(false),
+        reproduces: Contract::REPRODUCES.get_from(r).filter(|s| !s.is_empty()),
+        // the graph named, or the one here when there is one: its reference tags are refused as a base or entry
+        graph: match Contract::GRAPH.get_from(r).filter(|s| !s.is_empty()) {
+            Some(g) => Some(g.into()),
+            None => Some(current_dir()?.join(commands::status::GRAPH_FILE)).filter(|p| p.is_file()),
+        },
+        json: Contract::JSON.get_from(r).unwrap_or(false),
+        push,
+        hold: why,
+    }))
 }
 
 fn request(r: &Resolution) -> Result<Request, String> {
@@ -181,16 +272,6 @@ fn request(r: &Resolution) -> Result<Request, String> {
             },
             json: Contract::JSON.get_from(r).unwrap_or(false),
         },
-        Command::Assemble if Contract::DONE.get_from(r).is_some_and(|t| !t.is_empty()) => {
-            Request::AssembleDone {
-                tag: Contract::DONE.get_from(r).unwrap_or_default(),
-                repo: match Contract::REPO.get_from(r).filter(|s| !s.is_empty()) {
-                    Some(d) => d.into(),
-                    None => current_dir()?,
-                },
-                force: Contract::FORCE.get_from(r).unwrap_or(false),
-            }
-        }
         Command::Follow if Contract::FOLLOW_EXTRA.get_from(r).is_some() => {
             return Err("usage: rhizoid follow --source DIR BASE VERSION".to_string())
         }
@@ -262,36 +343,7 @@ fn request(r: &Resolution) -> Result<Request, String> {
             fork: Contract::FORK.get_from(r).filter(|s| !s.is_empty()),
             json: Contract::JSON.get_from(r).unwrap_or(false),
         }),
-        Command::Assemble => Request::Assemble(commands::assemble::Ask {
-            list: Contract::LIST.get_from(r).ok_or("assemble needs the name of a list")?,
-            lists: Contract::LISTS
-                .get_from(r)
-                .filter(|s| !s.is_empty())
-                .ok_or("assemble needs the list file: --lists FILE, or RHIZOID_LISTS")?
-                .into(),
-            repo: match Contract::REPO.get_from(r).filter(|s| !s.is_empty()) {
-                Some(d) => d.into(),
-                None => current_dir()?,
-            },
-            worktrees: match Contract::AGENT_WORKTREES.get_from(r).filter(|s| !s.is_empty()) {
-                Some(d) => d.into(),
-                None => {
-                    commands::assemble::default_worktrees(Contract::HOME.get_from(r).as_deref())?
-                }
-            },
-            worktree: Contract::WORKTREE.get_from(r).filter(|s| !s.is_empty()).map(Into::into),
-            fetch: Contract::FETCH.get_from(r).unwrap_or(false),
-            reproduces: Contract::REPRODUCES.get_from(r).filter(|s| !s.is_empty()),
-            // the graph named, or the one here when there is one: its reference tags are refused as a base or entry
-            graph: match Contract::GRAPH.get_from(r).filter(|s| !s.is_empty()) {
-                Some(g) => Some(g.into()),
-                None => {
-                    Some(current_dir()?.join(commands::status::GRAPH_FILE)).filter(|p| p.is_file())
-                }
-            },
-            json: Contract::JSON.get_from(r).unwrap_or(false),
-            push: Contract::PUSH.get_from(r).unwrap_or(false),
-        }),
+        Command::Assemble => assemble_request(r)?,
         Command::Completions => {
             let shell = Contract::SHELL.get_from(r).and_then(|s| Shell::parse(&s));
             Request::Completions(
@@ -370,6 +422,13 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Ok(Request::Candidate { repo, of }) => match commands::assemble::candidate(&repo, &of) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rhizoid: {e}");
+                ExitCode::from(2)
+            }
+        },
         Ok(Request::Follow(ask)) => match commands::follow::run(&ask) {
             Ok(code) => ExitCode::from(code),
             Err(e) => {

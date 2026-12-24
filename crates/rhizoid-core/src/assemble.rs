@@ -7,6 +7,7 @@
 //! `2026-11-23-standard-tools-drive-cut-or-write`); what is rhizoid's is the list, the order, the refusals,
 //! the tag that carries the recipe, and the report a caller's record command takes.
 
+use crate::candidate::{self, Hold, Why};
 use crate::integration::Worktree;
 use crate::pattern::Pattern;
 use crate::ports::{BranchSource, GitPort, MergeResult, PortError};
@@ -377,6 +378,8 @@ pub struct Ask<'a> {
     pub reproduces: Option<&'a str>,
     /// The tags the graph names as references: read, never built on - a list whose base or entry is one is refused.
     pub references: &'a [String],
+    /// Why the tag this run results in is held back as a candidate, when it is to be.
+    pub hold: Option<&'a Why>,
 }
 /// One entry as it was merged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -491,6 +494,9 @@ pub struct Report {
     /// The comparison `--reproduces` asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reproduces: Option<Reproduces>,
+    /// The tag's hold as a candidate, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<Hold>,
     /// What `--push` did with the refs the list names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub push: Option<Push>,
@@ -582,6 +588,16 @@ impl Report {
                 put(&format!("reproduces.path.{}", i + 1), p);
             }
         }
+        if let Some(h) = &self.held {
+            kv.push(("held.since".to_string(), h.since.clone()));
+            kv.push(("held.why".to_string(), h.why.clone()));
+            if let Some(r) = &h.released {
+                kv.push(("held.released".to_string(), r.at.clone()));
+                if let Some(why) = &r.why {
+                    kv.push(("held.released_why".to_string(), why.clone()));
+                }
+            }
+        }
         if let Some(push) = &self.push {
             kv.extend(push.key_values());
         }
@@ -637,6 +653,8 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
     if ask.fetch {
         git.fetch_prune()?;
     }
+    // a tag removed since takes its mark with it: a tag made now of the same name starts unheld
+    candidate::prune(git)?;
     let base_sha = base_commit(git, &ask.list.base)?;
     let entries = entries_with_tested_shas(git, &ask.list.entries)?;
     let commits = commits_to_merge(git, &entries)?;
@@ -666,6 +684,7 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
         unchanged: false,
         conflict: None,
         reproduces: None,
+        held: None,
         push: None,
     };
 
@@ -685,6 +704,10 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
         report.tag_sha = Some(tag_sha);
         report.tag = Some(tag.clone());
         report.unchanged = true;
+        report.held = match ask.hold {
+            Some(why) => Some(candidate::hold(git, &tag, why)?),
+            None => candidate::holds(git)?.remove(&tag),
+        };
         compare(git, &mut report, &tag, reproduces)?;
         return Ok(report);
     }
@@ -692,10 +715,15 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
     let n = next_number(&tags, &before, &after).map_err(AssembleError)?;
     let tag = format!("{before}{n}{after}");
     tag_name(&tag).map_err(AssembleError)?;
+    // a held tag whose name origin has could never be pushed: refused before anything is made
+    if ask.hold.is_some() {
+        candidate::refuse_taken(git, &tag)?;
+    }
     let worktree = worktree_for(ask, &tag)?;
     git.share_rerere()?;
     git.add_worktree(&worktree, &base_sha)?;
     report.worktree = Some(worktree.display().to_string());
+
     report.n = Some(n);
     let planned = std::mem::take(&mut report.entries);
     for m in planned {
@@ -714,9 +742,21 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
     }
 
     let commit = git.head(&worktree)?;
-    report.tag_sha = Some(git.tag(&tag, &commit, &tag_message(&report))?);
+    let tag_sha = git.tag(&tag, &commit, &tag_message(&report))?;
+    // held from the moment it is there, before anything else: no status or push meets it unheld
+    if let Some(why) = ask.hold {
+        match candidate::mark_new(git, &tag, &tag_sha, why) {
+            Ok(held) => report.held = Some(held),
+            Err(e) => {
+                git.delete_tag(&tag)?;
+                return Err(e);
+            }
+        }
+    }
+    report.tag_sha = Some(tag_sha);
     report.tag = Some(tag.clone());
     report.commit = Some(commit);
+
     git.lock_worktree(
         &worktree,
         &format!("{LOCK_REASON_PREFIX}{tag}: wanted until rhizoid assemble --done {tag}"),
@@ -758,7 +798,10 @@ pub fn done(git: &impl GitPort, tag: &str, force: bool) -> Result<String, Assemb
 }
 
 /// The worktree assemble locked for `tag`, if one is left; of several, the one at the tag's commit.
-fn worktree_of(git: &impl GitPort, tag: &str) -> Result<Option<Worktree>, AssembleError> {
+pub(crate) fn worktree_of(
+    git: &impl GitPort,
+    tag: &str,
+) -> Result<Option<Worktree>, AssembleError> {
     let mut found: Vec<Worktree> = git
         .worktrees()?
         .into_iter()

@@ -7,6 +7,7 @@
 //! 2026-11-23-rhizoid-stays-general). What the clone cannot say is `not-known-yet`, never a verdict.
 
 use crate::assemble::{assembled_for, recipe_of};
+use crate::candidate::{self, Hold, Mark};
 use crate::finding::{Check, Finding, Verdict};
 use crate::graph::{Remote, RepoName};
 use crate::pattern::Pattern;
@@ -109,6 +110,8 @@ pub trait IntegrationReads {
         repo: &RepoName,
         remote: Option<&str>,
     ) -> Result<Result<Vec<(String, String)>, String>, RepoError>;
+    /// The marks of the tags held back as candidates ([`crate::candidate::MARKS`]).
+    fn hold_marks(&self, repo: &RepoName) -> Result<Vec<Mark>, RepoError>;
 }
 
 /// Whether `tag` names a release: `prefix`, then a digit.
@@ -130,11 +133,12 @@ pub fn integration_status(
             references.iter().filter(|r| r.repo == edge.repo).map(|r| r.tag.clone()).collect();
         clone.scheme(&mut out);
         clone.topics(&mut out)?;
-        let newest = clone.newest_recipes();
-        let listed = clone.listed(&newest);
+        let newest = clone.newest_recipes(|_| true);
+        let listed = clone.listed(&clone.to_share(&newest));
         clone.against_origin(&listed, &mut out)?;
         clone.assembled_tags(&newest, &mut out)?;
         clone.shared(&listed, &mut out)?;
+        clone.candidates(&listed, &mut out)?;
         clone.worktrees(&mut out)?;
     }
     Ok(out)
@@ -150,6 +154,8 @@ struct Clone<'a> {
     messages: BTreeMap<String, String>,
     /// The tags the graph names as references in this clone.
     references: Vec<String>,
+    /// The tags marked as candidates, held or let go, by tag.
+    holds: BTreeMap<String, Hold>,
 }
 
 impl<'a> Clone<'a> {
@@ -157,9 +163,20 @@ impl<'a> Clone<'a> {
         let refs = |ns: &str| -> Result<BTreeMap<String, String>, RepoError> {
             Ok(git.refs(&edge.repo, ns)?.into_iter().collect())
         };
+        let marks = git.hold_marks(&edge.repo)?;
+        let holds = if marks.is_empty() {
+            BTreeMap::new()
+        } else {
+            let objects: BTreeMap<String, String> = match git.tag_objects(&edge.repo, None)? {
+                Ok(tags) => tags.into_iter().collect(),
+                Err(why) => return Err(RepoError::Failed(why)),
+            };
+            candidate::live(&marks, |tag| objects.get(tag).cloned())
+        };
         Ok(Clone {
             edge,
             git,
+            holds,
             heads: refs("refs/heads/")?,
             origin: refs("refs/remotes/origin/")?,
             tags: refs("refs/tags/")?,
@@ -409,12 +426,22 @@ impl<'a> Clone<'a> {
                     Verdict::Behind,
                     format!("{branch} is {n} commits behind origin's: assemble would take the stale local one"),
                 ),
-                (n, 0) => self.finding(
-                    Check::BranchOrigin,
-                    &source,
-                    Verdict::MovedByHand,
-                    format!("{branch} has {n} commits origin does not"),
-                ),
+                // a candidate's own branch may be ahead while it is tried
+                (n, 0) => match listed.iter().find(|l| l.is_branch(branch) && self.is_held(&l.tag)) {
+                    Some(l) => self.finding(
+                        Check::BranchOrigin,
+                        &source,
+                        Verdict::Held,
+                        format!("{branch} has {n} commits origin does not, named by {} alone, which is held back", l.tag),
+                    ),
+                    None => self.finding(
+                        Check::BranchOrigin,
+                        &source,
+                        Verdict::MovedByHand,
+                        format!("{branch} has {n} commits origin does not"),
+                    ),
+                },
+
                 (a, b) => self.finding(
                     Check::BranchOrigin,
                     &source,
@@ -446,10 +473,40 @@ impl<'a> Clone<'a> {
         Ok(())
     }
 
-    /// Each assembled recipe's newest tag, by name, list and base.
-    fn newest_recipes(&self) -> Vec<(String, Recipe)> {
+    fn is_held(&self, tag: &str) -> bool {
+        self.holds.get(tag).is_some_and(Hold::is_held)
+    }
+
+    /// The held tag whose content `rev` has, as `--push` reads it: its history holds the tag's commit, or, for a
+    /// tag, its tree is the same. A held tag that is its base alone holds nothing of its own.
+    fn carried(&self, rev: &str, is_tag: bool) -> Result<Option<&str>, RepoError> {
+        for tag in self.holds.values().filter(|h| h.is_held()).map(|h| h.tag.as_str()) {
+            let Some(commit) = self.tags.get(tag) else { continue };
+            let base = self.messages.get(tag).and_then(|m| recipe_of(m)?.remove("base_sha"));
+            if base.as_ref() == Some(commit) {
+                continue;
+            }
+            if self.git.is_ancestor(self.repo(), commit, rev)?
+                || (is_tag && self.git.tree_equal(self.repo(), commit, rev)?)
+            {
+                return Ok(Some(tag));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The tags whose lists are to be shared: each recipe's newest, and where that is held back, the newest that
+    /// is not (which the hold does not excuse) - that one first, so what both name is not held.
+    fn to_share(&self, newest: &[(String, Recipe)]) -> Vec<(String, Recipe)> {
+        let mut out = self.newest_recipes(|tag| !self.is_held(tag));
+        out.extend(newest.iter().filter(|(tag, _)| self.is_held(tag)).cloned());
+        out
+    }
+
+    /// Each assembled recipe's newest tag that `counts`, by name, list and base.
+    fn newest_recipes(&self, counts: impl Fn(&str) -> bool) -> Vec<(String, Recipe)> {
         let mut newest: BTreeMap<RecipeKey, (u64, &String, Recipe)> = BTreeMap::new();
-        for (tag, message) in &self.messages {
+        for (tag, message) in self.messages.iter().filter(|(tag, _)| counts(tag)) {
             let Some(recipe) = recipe_of(message) else { continue };
             let n = recipe
                 .get("n")
@@ -540,6 +597,10 @@ impl<'a> Clone<'a> {
             };
             let mut same = 0;
             for l in listed {
+                // a held tag itself is `candidates`' to say
+                if kind == RefKind::Tag && self.is_held(&l.name) {
+                    continue;
+                }
                 let topic =
                     kind == RefKind::Branch && self.topic_branches().any(|(b, ..)| *b == l.name);
                 let ours = match kind {
@@ -551,15 +612,49 @@ impl<'a> Clone<'a> {
                     RefKind::Branch => format!("origin/{}", l.name),
                     RefKind::Tag => l.name.clone(),
                 };
+                // what only a held tag names, or what would take its content out with it
+                let holder = match theirs.get(&l.name) {
+                    Some(_) => None,
+                    None if self.is_held(&l.tag) => Some(l.tag.as_str()),
+                    None => self.carried(ours, kind == RefKind::Tag)?,
+                };
                 match theirs.get(&l.name) {
                     Some(theirs) if theirs == ours => same += usize::from(!topic),
                     Some(_) if topic => {}
+                    // a candidate's own branch, ahead while it is tried (a topic's is `against_origin`'s to say)
+                    Some(there)
+                        if kind == RefKind::Branch
+                            && self.is_held(&l.tag)
+                            && self.git.has_commit(self.repo(), there)?
+                            && self.git.is_ancestor(self.repo(), there, ours)? =>
+                    {
+                        out.push(self.finding(
+                            kind.check(),
+                            &source,
+                            Verdict::Held,
+                            format!(
+                                "{} is ahead of origin's, named by {} alone, which is held back",
+                                l.name, l.tag
+                            ),
+                        ))
+                    }
                     Some(theirs) => out.push(self.finding(
                         kind.check(),
                         &source,
                         Verdict::MovedByHand,
                         format!("{}: origin holds {theirs}, this clone {ours}", l.name),
                     )),
+                    None if holder.is_some() => out.push(self.finding(
+                        kind.check(),
+                        &source,
+                        Verdict::Held,
+                        format!(
+                            "{}: only in this clone, and {} is held back",
+                            l.name,
+                            holder.unwrap_or_default()
+                        ),
+                    )),
+
                     None if kind == RefKind::Branch && !self.heads.contains_key(&l.name) => {
                         out.push(self.finding(
                             kind.check(),
@@ -593,6 +688,59 @@ impl<'a> Clone<'a> {
                     format!("{same} {} the lists name are origin's", kind.plural()),
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Each tag held back, as such - drift only if `origin` has it after all; and why each listed one let go was
+    /// held, and why it was let go.
+    fn candidates(&self, listed: &[Listed], out: &mut Vec<Finding>) -> Result<(), RepoError> {
+        let held = self.holds.values().any(Hold::is_held);
+        // an origin that cannot be asked is said by `shared`; a held tag reads held all the same
+        let theirs: BTreeMap<String, String> = match held {
+            false => BTreeMap::new(),
+            true => self
+                .git
+                .tag_objects(self.repo(), Some("origin"))?
+                .map(|tags| tags.into_iter().collect())
+                .unwrap_or_default(),
+        };
+        for hold in self.holds.values() {
+            let Hold { tag, object, since, why, released } = hold;
+            let (verdict, detail) = match (released, theirs.get(tag)) {
+                (None, Some(there)) if there == object => (
+                    Verdict::MovedByHand,
+                    format!("{tag} is held back as a candidate since {since} ({why}), yet origin has it: it was pushed past rhizoid"),
+                ),
+                (None, Some(there)) => (
+                    Verdict::MovedByHand,
+                    format!("{tag} is held back as a candidate since {since} ({why}), and origin has another tag of that name ({there}): it could not be pushed"),
+                ),
+                (None, None) => (
+                    Verdict::Held,
+                    format!(
+                        "{tag} is held back as a candidate since {since} ({why}); not pushed until it passes: rhizoid assemble --release {} --repo {}",
+                        shell_word(tag),
+                        shell_word(&self.git.folder(self.repo())?)
+                    ),
+                ),
+                (Some(release), _) => {
+
+                    if !listed.iter().any(|l| l.kind == RefKind::Tag && l.name == *tag) {
+                        continue;
+                    }
+                    let because =
+                        release.why.as_ref().map_or_else(String::new, |w| format!(": {w}"));
+                    (
+                        Verdict::Current,
+                        format!(
+                            "{tag} was held back since {since} ({why}), released at {}{because}",
+                            release.at
+                        ),
+                    )
+                }
+            };
+            out.push(self.finding(Check::TagOrigin, tag, verdict, detail));
         }
         Ok(())
     }
