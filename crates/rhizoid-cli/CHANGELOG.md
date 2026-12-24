@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.8.0](https://github.com/git-rhizoid/rhizoid/compare/v0.7.1...v0.8.0) - 2026-12-24
+
+### Added
+
+- assemble --push shares the tag and every branch its list names; status says local-only ([#127](https://github.com/git-rhizoid/rhizoid/pull/127))
+
 ## [0.7.1](https://github.com/git-rhizoid/rhizoid/compare/v0.7.0...v0.7.1) - 2026-12-24
 
 ### Other
