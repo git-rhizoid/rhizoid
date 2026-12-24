@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.7.1](https://github.com/git-rhizoid/rhizoid/compare/v0.7.0...v0.7.1) - 2026-12-24
+
+### Other
+
+- *(follow)* write follow's conformance into rhizoid's own tests, specified in docs/slice.md ([#125](https://github.com/git-rhizoid/rhizoid/pull/125))
+
 ## [0.7.0](https://github.com/git-rhizoid/rhizoid/compare/v0.6.2...v0.7.0) - 2026-12-24
 
 ### Added
