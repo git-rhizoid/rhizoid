@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.9.1](https://github.com/git-rhizoid/rhizoid/compare/v0.9.0...v0.9.1) - 2026-12-24
+
+### Other
+
+- every test's folder is its own and goes when the test ends ([#133](https://github.com/git-rhizoid/rhizoid/pull/133))
+
 ## [0.9.0](https://github.com/git-rhizoid/rhizoid/compare/v0.8.1...v0.9.0) - 2026-12-24
 
 ### Added
