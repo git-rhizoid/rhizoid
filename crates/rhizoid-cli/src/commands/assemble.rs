@@ -4,6 +4,7 @@
 
 use crate::git_cli::GitCli;
 use rhizoid_core::assemble::{assemble, Ask as CoreAsk, Lists, Report};
+use rhizoid_core::share::share;
 use std::path::{Component, Path, PathBuf};
 
 /// What assemble was asked, with every default already decided.
@@ -23,6 +24,8 @@ pub struct Ask {
     pub json: bool,
     /// The graph file, when given: its reference tags are refused as a base or an entry.
     pub graph: Option<PathBuf>,
+    /// Push the tag, the base and the entries' branches to the clone's `origin`, never moving one it holds.
+    pub push: bool,
 }
 
 /// The agent worktree home when `AGENT_WORKTREES` is not set: `~/.local/share/agent-worktrees`.
@@ -44,17 +47,28 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
     let clone = git.main_clone().map_err(|e| format!("no clone at {}: {e}", ask.repo.display()))?;
     let home = rhizoid_home(&ask.worktrees, &clone)?;
     let worktree = ask.worktree.as_deref().map(real_as_far_as_it_exists).transpose()?;
-    let references: Vec<String> = match &ask.graph {
-        Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| format!("cannot read the graph file {}: {e}", path.display()))?;
-            let graph = rhizoid_core::Graph::parse(&text)
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            graph.references.into_iter().map(|r| r.tag).collect()
-        }
-        None => Vec::new(),
-    };
-    let report = assemble(
+    let (mut references, mut releases) = (Vec::new(), Vec::new());
+    if let Some(path) = &ask.graph {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read the graph file {}: {e}", path.display()))?;
+        let graph =
+            rhizoid_core::Graph::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        references = graph.references.iter().map(|r| r.tag.clone()).collect();
+        // this clone's own edge alone says what its releases are named, as status reads it
+        // of two paths the folder ends with, the longer one names it
+        releases = graph
+            .integrations
+            .iter()
+            .filter(|i| clone.ends_with(graph.clone_path(&i.repo)))
+            .max_by_key(|i| Path::new(graph.clone_path(&i.repo)).components().count())
+            .map(|i| i.release_prefix.clone())
+            .into_iter()
+            .collect();
+    }
+    if releases.is_empty() {
+        releases.push("v".to_string());
+    }
+    let mut report = assemble(
         &git,
         &CoreAsk {
             name: lists.name.as_deref(),
@@ -69,11 +83,22 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
         },
     )
     .map_err(|e| e.to_string())?;
+    // a push that could not be made still says what was assembled
+    let pushed = push(&git, ask, &releases, &mut report);
     crate::commands::status::write_report(
         &mut std::io::stdout().lock(),
         &render(&report, ask.json),
     )?;
+    pushed?;
     Ok(report.ok())
+}
+
+/// `--push`: share the tag and what its list names, when there is a tag that is the result.
+fn push(git: &GitCli, ask: &Ask, releases: &[String], report: &mut Report) -> Result<(), String> {
+    if let (true, true, Some(tag)) = (ask.push, report.made(), report.tag.clone()) {
+        report.push = Some(share(git, report, &tag, releases).map_err(|e| e.to_string())?);
+    }
+    Ok(())
 }
 
 /// The report as `key=value` lines, or as JSON.

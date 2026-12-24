@@ -7,6 +7,7 @@ use rhizoid_core::assemble::LOCK_REASON_PREFIX;
 use rhizoid_core::{
     BranchSource, CommandPort, FormatPatch, GitPort, MergeResult, PortError, RebaseResult, Worktree,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -81,6 +82,36 @@ impl GitPort for GitCli {
 
     fn tag_object(&self, name: &str) -> Result<(String, String), PortError> {
         tag_object(&self.repo, name).map_err(PortError)
+    }
+
+    fn object(&self, name: &str) -> Result<Option<String>, PortError> {
+        let out = self.run(&self.repo, &["rev-parse", "-q", "--verify", name])?;
+        Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
+    }
+
+    fn remote_refs(&self, remote: &str) -> Result<BTreeMap<String, String>, PortError> {
+        if remote.starts_with('-') {
+            return Err(PortError(format!("{remote}: not a remote")));
+        }
+        Ok(self
+            .ok(&["ls-remote", "--refs", remote])?
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(sha, name)| (name.to_string(), sha.to_string()))
+            .collect())
+    }
+
+    fn push_new(&self, remote: &str, refs: &[(&str, &str)]) -> Result<(), PortError> {
+        // an empty lease: the remote takes the ref only while it has none of that name
+        let leases: Vec<String> =
+            refs.iter().map(|(_, name)| format!("--force-with-lease={name}:")).collect();
+        let specs: Vec<String> = refs.iter().map(|(sha, name)| format!("{sha}:{name}")).collect();
+        // only the refs named: a person's push.followTags would send every annotated tag they reach
+        let mut args = vec!["push", "-q", "--atomic", "--no-follow-tags"];
+        args.extend(leases.iter().map(String::as_str));
+        args.push(remote);
+        args.extend(specs.iter().map(String::as_str));
+        self.ok(&args).map(drop)
     }
 
     fn worktrees(&self) -> Result<Vec<Worktree>, PortError> {

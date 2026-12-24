@@ -53,8 +53,15 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
         integration_status(&graph.integrations, &graph.references, &repos)
             .map_err(|e| e.to_string())?,
     );
-    // a tag origin moved that the clone holds as it was: kept, and said here
-    findings.extend(repos.fetch_findings());
+    // a tag origin moved that the clone holds as it was: kept, and said here, unless a list's tag already said it
+    let fetched = repos.fetch_findings().into_iter().filter(|moved| {
+        !findings.iter().any(|f| {
+            (&f.follower, f.check) == (&moved.follower, moved.check)
+                && moved.detail.starts_with(&format!("tag {} is ", f.source))
+        })
+    });
+    let fetched: Vec<_> = fetched.collect();
+    findings.extend(fetched);
     write_report(&mut std::io::stdout().lock(), &render(&findings, ask.json))?;
     Ok(drift_count(&findings) > 0)
 }

@@ -45,6 +45,19 @@ pub trait GitPort {
     /// neither exists.
     fn branch(&self, name: &str) -> Result<Option<(String, BranchSource)>, PortError>;
 
+    /// The object the full ref `name` names (an annotated tag's own object, unpeeled), or `None`.
+    fn object(&self, name: &str) -> Result<Option<String>, PortError>;
+
+    /// Every ref `remote` holds (`git ls-remote`), by full name, each with the object it names, unpeeled.
+    fn remote_refs(
+        &self,
+        remote: &str,
+    ) -> Result<std::collections::BTreeMap<String, String>, PortError>;
+
+    /// Push each `(object, full ref)` to `remote` as a ref it does not have yet, all or none (`--atomic`): a ref
+    /// that is there by then refuses the whole push.
+    fn push_new(&self, remote: &str, refs: &[(&str, &str)]) -> Result<(), PortError>;
+
     /// The tags whose names start with `prefix`.
     fn tags(&self, prefix: &str) -> Result<Vec<String>, PortError>;
 

@@ -681,3 +681,139 @@ fn a_tested_commit_that_is_not_on_its_branch_is_refused() {
     assert_eq!(git_out(&w.repo, &["tag", "-l", "int/*"]), "");
     assert!(!w.home().join("int-dev-two-v1-1").exists());
 }
+
+impl World {
+    /// A bare origin, as a fork on a host: it holds `main` alone - no base tag, no topic.
+    fn origin(&self) -> PathBuf {
+        let origin = self.root.join("origin.git");
+        git(&self.root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(&self.repo, &["remote", "add", "origin", &format!("file://{}", origin.display())]);
+        git(&self.repo, &["push", "-q", "origin", "main"]);
+        origin
+    }
+}
+
+/// The refs of a repository, by name, each with the object it names (a tag's own object).
+fn refs(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    git_out(dir, &["for-each-ref", "--format=%(refname) %(objectname)"])
+        .lines()
+        .map(|l| {
+            let (name, sha) = l.split_once(' ').unwrap();
+            (name.to_string(), sha.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn push_leaves_origin_holding_the_tag_the_base_and_every_entry() {
+    let w = world();
+    let origin = w.origin();
+    let quiet = w.assemble(&["two"]);
+    assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
+    assert_eq!(refs(&origin).len(), 1, "without --push nothing leaves the clone");
+
+    // the list is unchanged and its tag exists: --push shares it all the same
+    let out = w.assemble(&["two", "--push"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "unchanged").as_deref(), Some("yes"));
+    assert_eq!(value(&out, "push").as_deref(), Some("done"));
+    let (theirs, ours) = (refs(&origin), refs(&w.repo));
+    for name in ["refs/tags/int/dev/two/v1/1", "refs/heads/topic/a", "refs/heads/topic/b"] {
+        assert_eq!(theirs.get(name), ours.get(name), "{name}: {out:?}");
+    }
+    assert!(
+        !theirs.contains_key("refs/tags/v1"),
+        "a release is upstream's, not the fork's to push"
+    );
+    assert_eq!(value(&out, "push.1.ref").as_deref(), Some("refs/tags/int/dev/two/v1/1"));
+    assert_eq!(value(&out, "push.1").as_deref(), Some("pushed"));
+    assert!(!theirs.contains_key("refs/heads/topic/clash"), "only what the list names");
+
+    let again = w.assemble(&["two", "--push"]);
+    assert_eq!(again.status.code(), Some(0), "{again:?}");
+    assert_eq!(value(&again, "push.1").as_deref(), Some("held"));
+    assert_eq!(value(&again, "push").as_deref(), Some("done"));
+    assert_eq!(refs(&origin), theirs);
+}
+
+#[test]
+fn a_ref_origin_holds_at_another_sha_is_never_moved_and_nothing_is_pushed() {
+    let w = world();
+    let origin = w.origin();
+    // origin's topic/a is behind the clone's: a plain push would fast-forward it
+    git(&w.repo, &["push", "-q", "origin", "v1:refs/heads/topic/a"]);
+    let out = w.assemble(&["two", "--push"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(value(&out, "tag").as_deref(), Some("int/dev/two/v1/1"), "the tag is made");
+    assert_eq!(value(&out, "push").as_deref(), Some("refused"));
+    let theirs = git_out(&w.repo, &["rev-parse", "v1^{commit}"]).trim().to_string();
+    let ours = git_out(&w.repo, &["rev-parse", "topic/a"]).trim().to_string();
+    let finding = value(&out, "push.finding").unwrap();
+    assert!(
+        finding.contains("topic/a") && finding.contains(&theirs) && finding.contains(&ours),
+        "{finding}"
+    );
+    let held = refs(&origin);
+    assert_eq!(held.get("refs/heads/topic/a"), Some(&theirs), "not moved");
+    assert!(!held.contains_key("refs/heads/topic/b"), "one refusal stops the whole push");
+    assert!(!held.keys().any(|k| k.starts_with("refs/tags/")), "{held:?}");
+}
+
+#[test]
+fn a_base_the_fork_tagged_itself_is_pushed_and_nothing_the_list_does_not_name() {
+    let w = world();
+    let origin = w.origin();
+    git(&w.repo, &["tag", "-a", "-m", "the fork's own", "board-base", "v1"]);
+    git(&w.repo, &["tag", "-a", "-m", "not listed", "int/older", "topic/a"]);
+    // a person's habit, which would push every annotated tag the pushed commits reach
+    git(&w.repo, &["config", "push.followTags", "true"]);
+    let lists = std::fs::read_to_string(&w.lists).unwrap();
+    std::fs::write(&w.lists, lists.replace("base = \"v1\"", "base = \"board-base\"")).unwrap();
+    let out = w.assemble(&["two", "--push"]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let theirs = refs(&origin);
+    assert_eq!(theirs.get("refs/tags/board-base"), refs(&w.repo).get("refs/tags/board-base"));
+    assert!(!theirs.contains_key("refs/tags/int/older"), "{theirs:?}");
+}
+
+#[test]
+fn the_graph_says_what_a_release_is_by_this_clones_own_edge() {
+    let w = world();
+    let origin = w.origin();
+    let graph = w.root.join("rhizoid.graph.toml");
+    std::fs::write(
+        &graph,
+        "[clones]\n\"acme/linux\" = \"linux\"\n\n[[integration]]\nrepo = \"acme/linux\"\nrelease_prefix = \"lin-\"\n\n[[integration]]\nrepo = \"acme/other\"\nrelease_prefix = \"v\"\n",
+    )
+    .unwrap();
+    // here `v3` is the fork's own tag and `lin-1` upstream's release, whatever another clone's edge says
+    git(&w.repo, &["tag", "v3", "v1"]);
+    git(&w.repo, &["tag", "lin-1", "v1"]);
+    let lists = std::fs::read_to_string(&w.lists).unwrap();
+    for (base, pushed) in [("v3", true), ("lin-1", false)] {
+        std::fs::write(&w.lists, lists.replace("base = \"v1\"", &format!("base = \"{base}\"")))
+            .unwrap();
+        let out = w.assemble(&["two", "--push", "--graph", graph.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert_eq!(refs(&origin).contains_key(&format!("refs/tags/{base}")), pushed, "{out:?}");
+    }
+}
+
+#[test]
+fn a_stopped_or_unreachable_run_pushes_nothing() {
+    let w = world();
+    let origin = w.origin();
+    let out = w.assemble(&["clash", "--push"]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(value(&out, "push"), None);
+    assert_eq!(refs(&origin).len(), 1);
+
+    git(
+        &w.repo,
+        &["remote", "set-url", "origin", &format!("file://{}/gone.git", w.root.display())],
+    );
+    let out = w.assemble(&["two", "--push"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(value(&out, "tag").as_deref(), Some("int/dev/two/v1/1"), "the report is still said");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("origin"), "{out:?}");
+}

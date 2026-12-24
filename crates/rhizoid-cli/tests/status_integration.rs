@@ -209,7 +209,8 @@ fn what_the_clone_cannot_say_is_not_known_yet_and_not_drift() {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("3 not known yet (0 drift)"), "{text}");
+    // two bases, and whether origin has the lists' branches and tags: there is no origin to ask
+    assert!(text.contains("4 not known yet (0 drift)"), "{text}");
 }
 
 #[test]
@@ -279,7 +280,11 @@ fn a_local_topic_behind_origins_is_flagged_and_fetch_keeps_local_int_tags() {
         serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     assert_eq!(
         of(&f, "branch-origin"),
-        ["behind: topic/a is 1 commits behind origin's: assemble would take the stale local one"]
+        [
+            "behind: topic/a is 1 commits behind origin's: assemble would take the stale local one",
+            // the list's other branch, only tracked here
+            "current: 1 branches the lists name are origin's",
+        ]
     );
     assert!(
         git(&clone, &["tag", "-l", "int/*"]).contains("int/dev/two/v1.1/5"),
@@ -475,4 +480,132 @@ fn a_recipe_naming_the_tested_commit_by_a_prefix_is_that_commit() {
     let (_, f) = w.status();
     let said = "current: 1 entries on v1.1; every branch is where the tag took it".to_string();
     assert!(of(&f, "recipe").contains(&said), "{f:#?}");
+}
+
+#[test]
+fn a_listed_branch_or_tag_only_this_clone_holds_is_local_only_until_pushed() {
+    let w = world();
+    let origin = w.root.join("origin.git");
+    git(&w.root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(&w.repo, &["remote", "add", "origin", &format!("file://{}", origin.display())]);
+    git(&w.repo, &["push", "-q", "origin", "main"]);
+
+    let (code, findings) = w.status();
+    assert_eq!(code, Some(1), "nobody else can assemble the list: {findings:?}");
+    let branches = of(&findings, "branch-origin");
+    for name in ["topic/a", "backport/b/v1.0"] {
+        let line =
+            branches.iter().find(|l| l.contains(name)).unwrap_or_else(|| panic!("{branches:?}"));
+        assert!(line.starts_with("local-only: "), "{line}");
+        assert!(
+            line.contains(&format!("git -C {} push origin refs/heads/{name}", w.repo.display())),
+            "{line}"
+        );
+    }
+    assert!(!branches.iter().any(|l| l.contains("not shared yet")), "{branches:?}");
+    let tags = of(&findings, "tag-origin");
+    assert!(
+        tags.iter().any(|l| l.starts_with("local-only: ")
+            && l.contains(&format!(
+                "git -C {} push origin refs/tags/int/dev/two/v1.1/1",
+                w.repo.display()
+            ))),
+        "{tags:?}"
+    );
+    assert!(!tags.iter().any(|l| l.contains("refs/tags/v1.1")), "upstream's release: {tags:?}");
+    // the command said is the one that shares it
+    let line = &tags[0];
+    let command = line.split("push it: ").nth(1).unwrap();
+    assert!(Command::new("sh").args(["-c", command]).status().unwrap().success(), "{command}");
+
+    let out = w.push_list();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let (code, findings) = w.status();
+    assert_eq!(code, Some(0), "{findings:?}");
+    for check in ["branch-origin", "tag-origin"] {
+        let lines = of(&findings, check);
+        assert!(
+            !lines.is_empty() && lines.iter().all(|l| l.starts_with("current: ")),
+            "{check}: {lines:?}"
+        );
+    }
+
+    // origin's moves off the clone's: said with both shas
+    git(&origin, &["update-ref", "refs/tags/int/dev/two/v1.1/1", "refs/heads/main"]);
+    let (_, findings) = w.status();
+    let tags = of(&findings, "tag-origin");
+    let ours = git(&w.repo, &["rev-parse", "refs/tags/int/dev/two/v1.1/1"]);
+    let theirs = git(&w.repo, &["rev-parse", "main"]);
+    assert!(
+        tags.iter().any(|l| l.starts_with("moved-by-hand: ")
+            && l.contains(ours.trim())
+            && l.contains(theirs.trim())),
+        "{tags:?}"
+    );
+}
+
+/// A bare origin holding `main` alone.
+fn bare_origin(w: &World) -> PathBuf {
+    let origin = w.root.join("origin.git");
+    git(&w.root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(&w.repo, &["remote", "add", "origin", &format!("file://{}", origin.display())]);
+    git(&w.repo, &["push", "-q", "origin", "main"]);
+    origin
+}
+
+#[test]
+fn the_push_command_quotes_a_branch_a_shell_would_read() {
+    let w = world();
+    bare_origin(&w);
+    let odd = "topic/b$(id)";
+    git(&w.repo, &["branch", "-q", odd, "topic/a"]);
+    let lists = LISTS.replace("backport/b/v1.0", odd);
+    assert_eq!(w.assemble_list("two", &lists).status.code(), Some(0));
+    let (_, findings) = w.status();
+    let branches = of(&findings, "branch-origin");
+    assert!(
+        branches.iter().any(|l| l.ends_with(&format!("push origin 'refs/heads/{odd}'"))),
+        "{branches:?}"
+    );
+}
+
+#[test]
+fn a_listed_tag_origin_holds_as_another_object_is_not_current() {
+    let w = world();
+    bare_origin(&w);
+    assert_eq!(w.push_list().status.code(), Some(0));
+    // the same commit under another tag object, as another clone's assemble would write it
+    git(&w.repo, &["tag", "-f", "-a", "-m", "another", "other", "int/dev/two/v1.1/1^{commit}"]);
+    git(&w.repo, &["push", "-q", "-f", "origin", "other:refs/tags/int/dev/two/v1.1/1"]);
+    let (_, findings) = w.status();
+    let tags = of(&findings, "tag-origin");
+    assert!(tags.iter().any(|l| l.starts_with("moved-by-hand: ")), "{tags:?}");
+
+    // with --fetch the tag git refused to clobber is said once
+    let out = Command::new(bin())
+        .args(["status", "--json", "--fetch", "--graph"])
+        .arg(&w.graph)
+        .arg("--root")
+        .arg(&w.root)
+        .output()
+        .unwrap();
+    let f: Vec<serde_json::Value> =
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let moved: Vec<String> =
+        of(&f, "tag-origin").into_iter().filter(|l| l.starts_with("moved-by-hand: ")).collect();
+    assert_eq!(moved.len(), 1, "{moved:?}");
+}
+
+impl World {
+    fn push_list(&self) -> Output {
+        Command::new(bin())
+            .args(["assemble", "two", "--push", "--lists"])
+            .arg(self.root.join("topics.toml"))
+            .arg("--repo")
+            .arg(&self.repo)
+            .env("AGENT_WORKTREES", self.root.join("worktrees"))
+            .envs(IDENTITY)
+            .output()
+            .unwrap()
+    }
 }

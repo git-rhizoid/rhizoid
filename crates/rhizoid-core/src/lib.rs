@@ -16,6 +16,7 @@ pub mod pins;
 pub mod ports;
 pub mod repos;
 pub mod sendback;
+pub mod share;
 pub mod status;
 pub mod text;
 

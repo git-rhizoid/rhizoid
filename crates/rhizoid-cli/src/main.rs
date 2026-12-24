@@ -289,6 +289,7 @@ fn request(r: &Resolution) -> Result<Request, String> {
                 }
             },
             json: Contract::JSON.get_from(r).unwrap_or(false),
+            push: Contract::PUSH.get_from(r).unwrap_or(false),
         }),
         Command::Completions => {
             let shell = Contract::SHELL.get_from(r).and_then(|s| Shell::parse(&s));

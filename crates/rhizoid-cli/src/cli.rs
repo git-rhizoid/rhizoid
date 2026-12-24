@@ -344,9 +344,9 @@ contract! {
         key: "push",
         ty: Type::Bool,
         default: Some(false),
-        subcommands: &[Command::Bump],
+        subcommands: &[Command::Assemble, Command::Bump],
         arg: Some(Arg::long("push")),
-        summary: "Push each bump's branch to the follower's origin.",
+        summary: "Push to origin, never moving a ref it holds: bump, each bump's branch; assemble, the tag, the base and every entry's branch (all or none).",
         ..Input::EMPTY
     };
 

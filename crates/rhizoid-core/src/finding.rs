@@ -18,6 +18,8 @@ pub enum Verdict {
     /// A checkout of the follower builds against a local folder of the source in place of its pin (a Cargo
     /// `[patch]` in its own config): never current, and nothing moves its pin until the override is taken out.
     PatchedToWorktree,
+    /// What others need of it is only in this clone: `origin` lacks a branch or tag a list's tag names.
+    LocalOnly,
 }
 
 impl Verdict {
@@ -29,6 +31,7 @@ impl Verdict {
             Verdict::MovedByHand => "moved-by-hand",
             Verdict::NotKnownYet => "not-known-yet",
             Verdict::PatchedToWorktree => "patched-to-worktree",
+            Verdict::LocalOnly => "local-only",
         }
     }
 }
@@ -133,7 +136,7 @@ impl Finding {
     pub fn is_drift(&self) -> bool {
         match self.verdict {
             Verdict::Current | Verdict::NotKnownYet => false,
-            Verdict::Behind | Verdict::PatchedToWorktree => true,
+            Verdict::Behind | Verdict::PatchedToWorktree | Verdict::LocalOnly => true,
             Verdict::MovedByHand => self.carried_by.is_none(),
         }
     }
@@ -173,8 +176,12 @@ pub fn summary(findings: &[Finding]) -> String {
         0 => String::new(),
         k => format!(", {k} not known yet"),
     };
+    let local = match n(Verdict::LocalOnly) {
+        0 => String::new(),
+        k => format!(", {k} local only"),
+    };
     format!(
-        "{} checks: {} current, {} behind, {} moved by hand{patched}{unknown} ({} drift)",
+        "{} checks: {} current, {} behind, {} moved by hand{local}{patched}{unknown} ({} drift)",
         findings.len(),
         n(Verdict::Current),
         n(Verdict::Behind),

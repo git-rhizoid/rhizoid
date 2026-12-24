@@ -100,6 +100,20 @@ pub trait IntegrationReads {
     fn tree_equal(&self, repo: &RepoName, a: &str, b: &str) -> Result<bool, RepoError>;
     /// The clone's worktrees.
     fn worktrees(&self, repo: &RepoName) -> Result<Vec<Worktree>, RepoError>;
+    /// The clone's folder, as a command names it.
+    fn folder(&self, repo: &RepoName) -> Result<String, RepoError>;
+    /// The tags of the clone, or of its remote `remote`, each with the object it names unpeeled (an annotated tag's
+    /// own). `Err` inside says why the remote could not be asked.
+    fn tag_objects(
+        &self,
+        repo: &RepoName,
+        remote: Option<&str>,
+    ) -> Result<Result<Vec<(String, String)>, String>, RepoError>;
+}
+
+/// Whether `tag` names a release: `prefix`, then a digit.
+pub fn is_release(tag: &str, prefix: &str) -> bool {
+    tag.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Every integration edge's findings, in the graph's order.
@@ -116,8 +130,11 @@ pub fn integration_status(
             references.iter().filter(|r| r.repo == edge.repo).map(|r| r.tag.clone()).collect();
         clone.scheme(&mut out);
         clone.topics(&mut out)?;
-        clone.against_origin(&mut out)?;
-        clone.assembled_tags(&mut out)?;
+        let newest = clone.newest_recipes();
+        let listed = clone.listed(&newest);
+        clone.against_origin(&listed, &mut out)?;
+        clone.assembled_tags(&newest, &mut out)?;
+        clone.shared(&listed, &mut out)?;
         clone.worktrees(&mut out)?;
     }
     Ok(out)
@@ -167,8 +184,7 @@ impl<'a> Clone<'a> {
     }
 
     fn is_release(&self, tag: &str) -> bool {
-        tag.strip_prefix(self.edge.release_prefix.as_str())
-            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        is_release(tag, &self.edge.release_prefix)
     }
 
     /// The newest release among `tags`: the highest version; release candidates (`-rcN`) do not count, a stable
@@ -343,7 +359,7 @@ impl<'a> Clone<'a> {
 
     /// A topic branch whose local commit is not `origin`'s, asked of `origin` itself (a clone may track only some
     /// of its branches): assemble takes the local one, so it must be said.
-    fn against_origin(&self, out: &mut Vec<Finding>) -> Result<(), RepoError> {
+    fn against_origin(&self, listed: &[Listed], out: &mut Vec<Finding>) -> Result<(), RepoError> {
         let topics: Vec<_> = self.topic_branches().collect();
         if topics.is_empty() {
             return Ok(());
@@ -365,7 +381,10 @@ impl<'a> Clone<'a> {
         for (branch, local, _) in topics {
             let source = format!("origin/{branch}");
             let Some(theirs) = theirs.get(branch.as_str()) else {
-                only_local.push(branch.as_str());
+                // one a list's tag names is said local-only by `shared`, with the command that shares it
+                if !listed.iter().any(|l| l.is_branch(branch)) {
+                    only_local.push(branch.as_str());
+                }
                 continue;
             };
             if theirs == local {
@@ -427,9 +446,8 @@ impl<'a> Clone<'a> {
         Ok(())
     }
 
-    /// Each assembled recipe's newest tag, read back against the branches now; a tag of the assembled shape
-    /// without a recipe.
-    fn assembled_tags(&self, out: &mut Vec<Finding>) -> Result<(), RepoError> {
+    /// Each assembled recipe's newest tag, by name, list and base.
+    fn newest_recipes(&self) -> Vec<(String, Recipe)> {
         let mut newest: BTreeMap<RecipeKey, (u64, &String, Recipe)> = BTreeMap::new();
         for (tag, message) in &self.messages {
             let Some(recipe) = recipe_of(message) else { continue };
@@ -444,7 +462,148 @@ impl<'a> Clone<'a> {
                 newest.insert(key, (n, tag, recipe));
             }
         }
-        for (_, tag, recipe) in newest.values() {
+        newest.into_values().map(|(_, tag, recipe)| (tag.clone(), recipe)).collect()
+    }
+
+    /// The refs the newest tags' lists name that the clone holds: each tag, its base when that is a tag or branch
+    /// name, and each entry's branch - what another clone needs to assemble the same.
+    fn listed(&self, newest: &[(String, Recipe)]) -> Vec<Listed> {
+        let mut listed: Vec<Listed> = Vec::new();
+        let mut add = |kind: RefKind, name: &str, tag: &str| {
+            if !listed.iter().any(|l| l.kind == kind && l.name == name) {
+                listed.push(Listed { kind, name: name.to_string(), tag: tag.to_string() });
+            }
+        };
+        for (tag, recipe) in newest {
+            add(RefKind::Tag, tag, tag);
+            if let Some(base) = recipe.get("base") {
+                // a release is upstream's: who assembles fetches it from there
+                if self.tags.contains_key(base) && !self.is_release(base) {
+                    add(RefKind::Tag, base, tag);
+                } else if self.heads.contains_key(base) {
+                    add(RefKind::Branch, base, tag);
+                }
+            }
+            let mut i = 1;
+            while let Some(branch) = recipe.get(&format!("entry.{i}.branch")) {
+                if self.heads.contains_key(branch) || self.origin.contains_key(branch) {
+                    add(RefKind::Branch, branch, tag);
+                }
+                i += 1;
+            }
+        }
+        listed
+    }
+
+    /// Whether `origin` holds what the newest tags' lists name, asked of `origin` itself. A topic branch `origin`
+    /// holds is [`Clone::against_origin`]'s to say; it is said here when `origin` lacks it or it is no topic.
+    fn shared(&self, listed: &[Listed], out: &mut Vec<Finding>) -> Result<(), RepoError> {
+        for kind in [RefKind::Branch, RefKind::Tag] {
+            let listed: Vec<&Listed> = listed.iter().filter(|l| l.kind == kind).collect();
+            if listed.is_empty() {
+                continue;
+            }
+            // a tag is compared by its own object, as `--push` compares it: the same commit under another tag
+            // object is another tag
+            let (objects, asked) = match kind {
+                RefKind::Branch => (
+                    self.heads.clone(),
+                    self.git.ls_remote(self.repo(), "origin", kind.namespace())?,
+                ),
+                RefKind::Tag => (
+                    match self.git.tag_objects(self.repo(), None)? {
+                        Ok(tags) => tags.into_iter().collect(),
+                        Err(why) => return Err(RepoError::Failed(why)),
+                    },
+                    self.git.tag_objects(self.repo(), Some("origin"))?,
+                ),
+            };
+            let theirs: BTreeMap<String, String> = match asked {
+                Ok(refs) => refs.into_iter().collect(),
+                Err(why) => {
+                    let repo = self.repo().to_string();
+                    let said = out.iter().any(|f| {
+                        f.follower == repo
+                            && f.check == kind.check()
+                            && f.verdict == Verdict::NotKnownYet
+                    });
+                    if !said {
+                        out.push(self.finding(
+                            kind.check(),
+                            "origin",
+                            Verdict::NotKnownYet,
+                            format!("origin could not be asked: {why}"),
+                        ));
+                    }
+                    continue;
+                }
+            };
+            let mut same = 0;
+            for l in listed {
+                let topic =
+                    kind == RefKind::Branch && self.topic_branches().any(|(b, ..)| *b == l.name);
+                let ours = match kind {
+                    RefKind::Branch => objects.get(&l.name).or_else(|| self.origin.get(&l.name)),
+                    RefKind::Tag => objects.get(&l.name),
+                };
+                let Some(ours) = ours else { continue };
+                let source = match kind {
+                    RefKind::Branch => format!("origin/{}", l.name),
+                    RefKind::Tag => l.name.clone(),
+                };
+                match theirs.get(&l.name) {
+                    Some(theirs) if theirs == ours => same += usize::from(!topic),
+                    Some(_) if topic => {}
+                    Some(theirs) => out.push(self.finding(
+                        kind.check(),
+                        &source,
+                        Verdict::MovedByHand,
+                        format!("{}: origin holds {theirs}, this clone {ours}", l.name),
+                    )),
+                    None if kind == RefKind::Branch && !self.heads.contains_key(&l.name) => {
+                        out.push(self.finding(
+                            kind.check(),
+                            &source,
+                            Verdict::MovedByHand,
+                            format!("{}, which {}'s list names, is gone from origin and the clone has no branch of that name", l.name, l.tag),
+                        ));
+                    }
+                    None => {
+                        let full = format!("{}{}", kind.namespace(), l.name);
+                        out.push(self.finding(
+                            kind.check(),
+                            &source,
+                            Verdict::LocalOnly,
+                            format!(
+                                "{} is only in this clone, so nobody else can assemble {}'s list - push it: git -C {} push origin {full}",
+                                l.name,
+                                l.tag,
+                                shell_word(&self.git.folder(self.repo())?),
+                                full = shell_word(&full),
+                            ),
+                        ));
+                    }
+                }
+            }
+            if same > 0 {
+                out.push(self.finding(
+                    kind.check(),
+                    "origin",
+                    Verdict::Current,
+                    format!("{same} {} the lists name are origin's", kind.plural()),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each newest recipe read back against the branches now; a tag of the assembled shape without a recipe.
+    fn assembled_tags(
+        &self,
+        newest: &[(String, Recipe)],
+        out: &mut Vec<Finding>,
+    ) -> Result<(), RepoError> {
+        for (tag, recipe) in newest {
             out.push(self.recipe(tag, recipe)?);
         }
         if let Some(shape) = &self.edge.assembled {
@@ -585,6 +744,58 @@ impl<'a> Clone<'a> {
                 }
             }
         })
+    }
+}
+
+/// One ref a tag's list names.
+struct Listed {
+    kind: RefKind,
+    name: String,
+    /// The tag whose list names it.
+    tag: String,
+}
+
+impl Listed {
+    fn is_branch(&self, name: &str) -> bool {
+        self.kind == RefKind::Branch && self.name == name
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefKind {
+    Branch,
+    Tag,
+}
+
+impl RefKind {
+    fn namespace(self) -> &'static str {
+        match self {
+            RefKind::Branch => "refs/heads/",
+            RefKind::Tag => "refs/tags/",
+        }
+    }
+
+    fn check(self) -> Check {
+        match self {
+            RefKind::Branch => Check::BranchOrigin,
+            RefKind::Tag => Check::TagOrigin,
+        }
+    }
+
+    fn plural(self) -> &'static str {
+        match self {
+            RefKind::Branch => "branches",
+            RefKind::Tag => "tags",
+        }
+    }
+}
+
+/// `word` as a shell reads it: quoted when it holds anything but what needs no quoting.
+fn shell_word(word: &str) -> String {
+    if word.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@".contains(c)) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 

@@ -34,7 +34,7 @@ rhizoid status [--graph FILE] [--root DIR] [--fetch] [--json]
 One read-only report over the edges a graph file names (`examples/linux-phone-oco.graph.toml` is one): which
 repositories follow which source, and what a source's tags look like. Each follower's own pin files, read at
 `origin/main` of its clone under `--root` (`~/Projects`), say the rest. Every check is `current`, `behind`,
-`moved-by-hand` or `patched-to-worktree` (a tool pin whose follower builds against a worktree: see use-worktree), and
+`moved-by-hand`, `local-only` (see `branch-origin` and `tag-origin` below) or `patched-to-worktree` (a tool pin whose follower builds against a worktree: see use-worktree), and
 how; it ends 0 when nothing is drift, 1 when something is, 2 when a clone or remote could not be
 read. `tests/agree-with-graph-drift.sh` runs it against the shell it replaces, `graph-drift.sh` of
 `linux-phone-oco/docs`, on the real graph and compares them edge by edge.
@@ -78,8 +78,8 @@ example. Each check runs only when the edge gives what it needs:
 |---|---|---|---|
 | `name-scheme` | `scheme` | every local branch and tag fits it | `moved-by-hand`: one finding for the branches outside it and one for the tags, the first ten named and the rest counted |
 | `topic-base` | `topics`, and `releases` for the newest | a topic is on the newest release of `releases` (a stable point release counts, a release candidate does not), or on the BASE its name says | `behind` (the release it is on; the newest may not be in the clone yet), `moved-by-hand` (off its BASE); `not-known-yet` when no `releases` is named |
-| `branch-origin` | `topics` | every local topic branch is `origin`'s, asked of `origin` itself (`git ls-remote`), so a clone that tracks only some branches still gets an answer | `behind`: assemble would take the stale local one (or `origin`'s commit is not fetched yet); `moved-by-hand`: commits `origin` lacks, diverged, or a topic only in this clone; `not-known-yet` when `origin` cannot be asked |
-| `tag-origin` | `--fetch` | every tag the clone holds is `origin`'s, where `origin` has it: git refuses to clobber a tag `origin` moved, and rhizoid never forces it - local tags are kept on purpose (assembled `int/` tags are made here) | `moved-by-hand`: the tag, its object here and `origin`'s; nothing changes, move one of them on purpose |
+| `branch-origin` | `topics`, or an assembled tag | every local topic branch, and every branch the newest tags' lists name, is `origin`'s, asked of `origin` itself (`git ls-remote`), so a clone that tracks only some branches still gets an answer | `behind`: assemble would take the stale local one (or `origin`'s commit is not fetched yet); `local-only`: a branch a newest tag's list names that `origin` lacks, with the `git push` that shares it; `moved-by-hand`: commits `origin` lacks, diverged, a listed branch `origin` holds at another commit or no longer has; `not-known-yet` when `origin` cannot be asked |
+| `tag-origin` | an assembled tag; `--fetch` for the rest | each newest assembled tag (and its base, when that is a tag other than a release) is on `origin` as the same tag object; with `--fetch`, every tag the clone holds is `origin`'s, where `origin` has it: git refuses to clobber a tag `origin` moved, and rhizoid never forces it - local tags are kept on purpose (assembled `int/` tags are made here) | `local-only`: `origin` lacks it, with the `git push` that shares it; `moved-by-hand`: the tag, its object here and `origin`'s; nothing changes, move one of them on purpose; `not-known-yet` when `origin` cannot be asked |
 | `recipe` | - | the newest tag of each assembled list and base: its recipe, read back from its message, names every branch where it is now; a known-good entry's branch may be past its tested commit, but still holds it | `behind`: a trying branch moved, a known-good one lost its tested commit, a branch is gone, or an older tag took a known-good branch past its test, so assemble again; `moved-by-hand`: a tag of the `assembled` shape with no recipe (made by hand) |
 | `worktree-tag` | - | each worktree assemble locked has its tag's tree and no change | `moved-by-hand`: a different tree, a change, or a tag that was never made; `behind`: an unlocked worktree in a `rhizoid` home, left at a conflict |
 
@@ -128,7 +128,7 @@ taking a lock.
 ## rhizoid assemble
 
 ```
-rhizoid assemble LIST --lists FILE [--repo DIR] [--worktree DIR] [--reproduces COMMIT] [--graph FILE] [--fetch] [--json]
+rhizoid assemble LIST --lists FILE [--repo DIR] [--worktree DIR] [--reproduces COMMIT] [--graph FILE] [--fetch] [--push] [--json]
 rhizoid assemble --done TAG [--repo DIR] [--force]
 ```
 
@@ -184,6 +184,18 @@ annotated tag whose message carries the recipe (the base and its sha, every entr
 worktree (`git worktree lock --reason`), so several stay alive until each is ended. `--reproduces COMMIT` then compares
 the tag's tree with the commit's and says `equal`, or lists the paths that differ. `--fetch` first fetches every
 remote, pruning branches they no longer have (never tags: an assembled tag is made locally).
+
+**Sharing it** - `--push`: a list is only as shared as what it names, so after the tag (also when the list is unchanged and
+the tag already exists) it pushes to the clone's `origin` the tag, each entry's branch and, when the base is the fork's own tag or
+branch, the base (a base given as a sha travels with the tag, whose history holds it; a release tag - the clone's edge's
+`release_prefix`, else `v`, then a digit - is upstream's and is not pushed: who assembles fetches it from there). Create-only: a ref `origin`
+already holds at the same object is `held`; one it holds at any other object, ahead or behind, is never moved
+(`refused`, `push.finding` naming both shas), and then nothing at all is pushed (`not-pushed`), so `origin` never has a
+tag without the branches it names. A branch the clone knows only as `origin`'s and `origin` has since deleted is refused,
+not made again. The push is one `git push --atomic`. The report adds, per ref, `push.N.ref`, `push.N.sha`, `push.N`
+(`pushed`, `held`, `refused` or `not-pushed`) and `push.N.origin` when `origin` holds another, then `push=done` or
+`push=refused`, which ends 1. Nothing is pushed after a conflict or a `--reproduces` that differs; when `origin` cannot
+be asked or the push fails, the report is printed and it ends 2.
 
 **Worktrees end** with `rhizoid assemble --done TAG`: it removes the worktree assemble locked for TAG, refused when the
 worktree has changes (or cannot be read) unless `--force`. The tag stays. A large tree is gigabytes checked out, so end

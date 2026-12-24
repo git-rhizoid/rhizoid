@@ -10,6 +10,7 @@
 use crate::integration::Worktree;
 use crate::pattern::Pattern;
 use crate::ports::{BranchSource, GitPort, MergeResult, PortError};
+use crate::share::Push;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -490,11 +491,19 @@ pub struct Report {
     /// The comparison `--reproduces` asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reproduces: Option<Reproduces>,
+    /// What `--push` did with the refs the list names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub push: Option<Push>,
 }
 
 impl Report {
-    /// The run did what was asked: tagged, and equal to the commit it had to reproduce, if any.
+    /// The run did what was asked: tagged, equal to the commit it had to reproduce, if any, and pushed, if asked.
     pub fn ok(&self) -> bool {
+        self.made() && !self.push.as_ref().is_some_and(Push::refused)
+    }
+
+    /// The tag is the result: no conflict, and equal to the commit it had to reproduce, if any.
+    pub fn made(&self) -> bool {
         self.conflict.is_none() && self.reproduces.as_ref().map_or(true, |r| r.equal)
     }
 
@@ -572,6 +581,9 @@ impl Report {
             for (i, p) in r.paths.iter().enumerate() {
                 put(&format!("reproduces.path.{}", i + 1), p);
             }
+        }
+        if let Some(push) = &self.push {
+            kv.extend(push.key_values());
         }
         kv
     }
@@ -654,6 +666,7 @@ pub fn assemble(git: &impl GitPort, ask: &Ask) -> Result<Report, AssembleError> 
         unchanged: false,
         conflict: None,
         reproduces: None,
+        push: None,
     };
 
     if let Some((tag, tag_sha, recipe)) = same_recipe(git, &tags, &report)? {

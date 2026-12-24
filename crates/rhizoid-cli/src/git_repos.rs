@@ -487,6 +487,31 @@ fn marked_paths(out: &str) -> BTreeSet<String> {
 }
 
 impl GitRepos<'_> {
+    /// `git ls-remote ARGS` from the clone of `repo`: what it printed, or why the remote could not be asked.
+    fn ask_remote(
+        &self,
+        repo: &RepoName,
+        args: &[&str],
+    ) -> Result<Result<String, String>, RepoError> {
+        let mut ask = Command::new("git");
+        ask.arg("-C").arg(self.clone_dir(repo)?).arg("ls-remote").args(args);
+        // a remote that cannot answer is not known yet: never a prompt, never a wait without end
+        ask.env("GIT_ASKPASS", "true");
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+            ask.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10");
+        }
+        let out = plain(&mut ask)?;
+        if out.status.success() {
+            return Ok(Ok(String::from_utf8_lossy(&out.stdout).into_owned()));
+        }
+        let why = stderr(&out);
+        Ok(Err(if why.is_empty() {
+            "git ls-remote failed, saying nothing".to_string()
+        } else {
+            why
+        }))
+    }
+
     /// git in the clone of `repo`, which must succeed; its stdout.
     fn read(&self, repo: &RepoName, args: &[&str]) -> Result<String, RepoError> {
         let out = git(&self.clone_dir(repo)?, args)?;
@@ -573,29 +598,13 @@ impl IntegrationReads for GitRepos<'_> {
             return Ok(Err(format!("{remote} starts with a dash")));
         }
         // one ask: a tag's peeled line (NAME^{}) overwrites its own, so each name carries its commit
-        let mut ask = Command::new("git");
-        ask.arg("-C").arg(self.clone_dir(repo)?).args([
-            "ls-remote",
-            remote,
-            &format!("{namespace}*"),
-        ]);
-        // a remote that cannot answer is not known yet: never a prompt, never a wait without end
-        ask.env("GIT_ASKPASS", "true");
-        if std::env::var_os("GIT_SSH_COMMAND").is_none() {
-            ask.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10");
-        }
-        let out = plain(&mut ask)?;
-        if !out.status.success() {
-            let why = stderr(&out);
-            return Ok(Err(if why.is_empty() {
-                "git ls-remote failed, saying nothing".to_string()
-            } else {
-                why
-            }));
-        }
+        let out = match self.ask_remote(repo, &[remote, &format!("{namespace}*")])? {
+            Ok(out) => out,
+            Err(why) => return Ok(Err(why)),
+        };
         let mut refs: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
+        for line in out.lines() {
             let Some((sha, name)) = line.split_once('\t') else { continue };
             let Some(name) = name.strip_prefix(namespace) else { continue };
             match name.strip_suffix("^{}") {
@@ -608,6 +617,34 @@ impl IntegrationReads for GitRepos<'_> {
             }
         }
         Ok(Ok(refs.into_iter().collect()))
+    }
+
+    fn tag_objects(
+        &self,
+        repo: &RepoName,
+        remote: Option<&str>,
+    ) -> Result<Result<Vec<(String, String)>, String>, RepoError> {
+        let out = match remote {
+            None => self.read(
+                repo,
+                &["for-each-ref", "--format=%(objectname)%09%(refname)", "refs/tags/"],
+            )?,
+            Some(remote) => match self.ask_remote(repo, &["--refs", remote, "refs/tags/*"])? {
+                Ok(out) => out,
+                Err(why) => return Ok(Err(why)),
+            },
+        };
+        Ok(Ok(out
+            .lines()
+            .filter_map(|l| {
+                let (object, name) = l.split_once('\t')?;
+                Some((name.strip_prefix("refs/tags/")?.to_string(), object.to_string()))
+            })
+            .collect()))
+    }
+
+    fn folder(&self, repo: &RepoName) -> Result<String, RepoError> {
+        Ok(self.clone_dir(repo)?.display().to_string())
     }
 
     fn is_shallow(&self, repo: &RepoName) -> Result<bool, RepoError> {
