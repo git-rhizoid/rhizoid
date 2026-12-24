@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.7.0](https://github.com/git-rhizoid/rhizoid/compare/v0.6.2...v0.7.0) - 2026-12-24
+
+### Added
+
+- a [[tool]] edge moves the sha256 sums pinned beside its version ([#123](https://github.com/git-rhizoid/rhizoid/pull/123))
+
 ## [0.6.2](https://github.com/git-rhizoid/rhizoid/compare/v0.6.1...v0.6.2) - 2026-12-24
 
 ### Fixed
