@@ -320,7 +320,7 @@ back before it is committed (a value that appears twice, or does not read back, 
 tool's `gate`, when it has one, passed before the commit (`gated-out`: nothing committed - but with `--pr` or `--land` the failed bump is committed on
 its branch, pushed and opened as a draft pull request carrying the gate's argv, exit and what it printed (all of it, or its
 head and tail and how many lines were left out between when GitHub's body limit cuts),
-never landed, so the follower's people see the one check that failed; a later run says `branch-exists` and opens
+never landed, so the follower's people see the one check that failed; a later run finds the branch and opens
 nothing, and a newer release's pull request for the same pin closes the earlier one with a comment naming it,
 `pin.N.replaced`; one it could not close ends the run 1 with `pin.N.replace_error`, and a branch pushed whose pull
 request could not be opened (`pin.N.pr_error`) waits for a hand, as a later run says `branch-exists`); `--push` pushes the branch to
@@ -339,10 +339,25 @@ stays, pushed, and `pin.N.pr_error` says why. `--land` pushes, opens the pull re
 `land` command (argv, e.g. `land = ["land"]`) in the bump's worktree on its branch: `pin.N.landed=yes` when it
 landed through the follower's checks; when a check or the gate refused, the pull request stays open,
 `pin.N.landed=no` and `pin.N.land_error` says why, and the run ends 1. A later run finds the branch and says
-`branch-exists`, never landing it again: a refused bump waits for a hand (`land` from its branch). A landed bump
+`held` (below) - with no record in an open pull request, `branch-exists`, never landing it again. A landed bump
 leaves no local branch. `--push`, `--pr` and `--land` go only with
 `now`. A `gate` and the land command are argv from the graph file, run with `now`: run `bump now` only on a graph
 you trust.
+
+**Held pins.** A failed bump (`--pr` or `--land`: the gate, the land command, or making a retried draft ready) is
+written into its pull request's body: why, in one line, the commit rhizoid pushed, and the main it was tried on. That
+pull request is the one open item - rhizoid keeps no state of its own, and drops the clone's copy of the branch. The
+line is `land:`, `gate exit N:` or `pull request:` and the lines that name the failure (those starting `error` or
+`FAIL`, or ending `FAILED`), else the last line that is not make's `make: *** [..] Error N`. A failure new for the pin
+ends the run 1. A later one alike (numbers apart) - a newer release failing as the earlier did, or a retry - is
+`pin.N.state=held`, with `pin.N.why`, and no failure of the run; the same release a round later is `held` too, with
+`pin.N.pr`. A newer release's pull request replaces the earlier one as ever, so one stays open. The same release is
+tried again only with `--land` and once the follower's `origin/main` moved past the one it was tried on: the same
+branch, written over with `--force-with-lease`, and the same pull request (a draft whose gate passes is made ready and
+loses its title's "(its gate failed)"; one whose gate now fails is made a draft). A retry that is refused is recorded the
+same way. A branch a commit was added to, or one checked out or changed in the clone, is left to whoever did
+(`branch-exists`), and its pull request is never closed. Once the pin is current however it got there, the other open
+pull requests of its bumps are closed, naming the release (`pin.N.replaced`).
 
 **On a timer.** [`packaging/systemd/rhizoid-bump.service`](packaging/systemd/rhizoid-bump.service) and its `.timer`
 run `bump now --fetch --land` hourly as a user unit, on idealkb-update-pins' pattern: the graph read from
@@ -422,9 +437,9 @@ lines - in those files too - still refuses, as above.
 so an older rhizoid cannot read the whole graph.
 
 Its report is `pin.N.follower`, `pin.N.kind` (`tool` or `slice`), `pin.N.name`, `pin.N.file`, `pin.N.pinned`,
-`pin.N.latest`, `pin.N.state` (`current`, `behind`, `bumped`, `branch-exists`, `gated-out`, `refused`), and as it goes
+`pin.N.latest`, `pin.N.state` (`current`, `behind`, `bumped`, `branch-exists`, `held`, `gated-out`, `refused`), and as it goes
 `pin.N.branch`, `pin.N.pushed`, `pin.N.pr`, `pin.N.gate.exit` and `pin.N.gate.output` (all of it: the key repeated, one line each, in order), `pin.N.why`,
-`pin.N.moved_by` - or the same as JSON. With `now` it ends 0 when every pin it moves is current, bumped (and landed
+`pin.N.moved_by` - or the same as JSON. With `now` it ends 0 when every pin it moves is current, held, bumped (and landed
 with `--land`), or refused only for a standing reason status already reports as drift (`pin-copies`, or a declared
 copy with no line to read): such a pin is
 still listed, `pin.N.state=refused` with `pin.N.why`, and status and patrol carry it - an hourly unit stays green for

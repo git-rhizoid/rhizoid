@@ -130,6 +130,10 @@ pub trait GitPort {
     /// Push `branch` from the worktree at `path` to `origin`, never forced.
     fn push(&self, path: &std::path::Path, branch: &str) -> Result<(), PortError>;
 
+    /// Push `branch` from the worktree at `path` over `origin`'s, only while `origin`'s is still at `old`
+    /// (`--force-with-lease`): a commit anyone added meanwhile is never written over.
+    fn push_over(&self, path: &std::path::Path, branch: &str, old: &str) -> Result<(), PortError>;
+
     /// A file's bytes at `rev` (`git show REV:PATH`); `None` when the revision has no such path.
     fn show(&self, rev: &str, path: &str) -> Result<Option<Vec<u8>>, PortError>;
 

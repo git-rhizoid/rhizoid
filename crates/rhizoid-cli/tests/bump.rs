@@ -570,7 +570,7 @@ fn bump_landing(w: &World, land: &str, args: &[&str]) -> Output {
     std::fs::write(&w.graph, format!("{graph}{land}")).unwrap();
     let fake = w.root.join("fakebin");
     std::fs::create_dir_all(&fake).unwrap();
-    std::fs::write(fake.join("gh"), "#!/bin/sh\n[ \"$1 $2\" = \"pr list\" ] && { echo '[]'; exit 0; }\necho https://example.org/pr/1\n").unwrap();
+    std::fs::write(fake.join("gh"), "#!/bin/sh\n[ \"$1 $2\" = \"pr list\" ] && { echo '[]'; exit 0; }\n[ \"$1 $2\" = \"pr view\" ] && { echo '{\"body\":\"\"}'; exit 0; }\necho https://example.org/pr/1\n").unwrap();
     assert!(Command::new("chmod").arg("+x").arg(fake.join("gh")).status().unwrap().success());
     let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
     Command::new(bin())
@@ -704,7 +704,9 @@ fn fake_gh(w: &World) -> String {
         format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$1 $2\" in\n\
              'pr create') while [ $# -gt 0 ]; do [ \"$1\" = --head ] && b=$2; shift; done; echo \"https://example.org/pr/$b\" ;;\n\
+             'pr view') echo '{{\"body\":\"\"}}' ;;\n\
              'pr list') cat '{open}' ;;\nesac\n",
+
             log = log.display(),
             open = open.display()
         ),
@@ -1341,4 +1343,326 @@ fn a_gated_slice_bumps_draft_names_what_it_takes_out_and_keeps_its_title_one_lin
     let said = std::fs::read_to_string(w.root.join("gh.log")).unwrap();
     assert!(said.contains("follow acme/kb 0.1.0 -> 0.3.0 (its gate failed)"), "{said}");
     assert!(!said.contains("Takes-out"), "the title stays the subject: {said}");
+}
+
+// A pin that fails the same way round after round is held, not a failed round. GitHub is a stand-in: `pr create`
+// names the branch, `pr edit` keeps the body it was given, `pr list` answers what the test says is open.
+
+/// The last line make prints when a check of `land-check` fails (rhizoid-bump's journal, 2026-12-24).
+const CHECK_SAID: &str = "make: *** [Makefile:19: land-check] Error 101";
+
+/// A world whose land command passes (merging into main) only while the file `land-ok` is there, and else says what
+/// `land-says` holds; and a stateful gh.
+struct Holding {
+    w: World,
+    path: String,
+}
+
+fn holding(gate: &str) -> Holding {
+    let w = world(gate);
+    let graph = std::fs::read_to_string(&w.graph).unwrap();
+    let root = w.root.display().to_string();
+    let land = format!(
+        "if [ -f {root}/land-ok ]; then git fetch -q origin main && git merge -q --no-edit FETCH_HEAD && git push -q origin HEAD:main; else cat {root}/land-says >&2; exit 2; fi"
+    );
+    std::fs::write(&w.graph, format!("{graph}\n[bump]\nland = [\"sh\", \"-c\", {land:?}]\n"))
+        .unwrap();
+    std::fs::write(w.root.join("land-says"), format!("{CHECK_SAID}\n")).unwrap();
+    let fake = w.root.join("fakegh");
+    std::fs::create_dir_all(&fake).unwrap();
+    std::fs::write(w.root.join("open.json"), "[]").unwrap();
+    std::fs::write(
+        fake.join("gh"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$1 $2 $3\" >> '{root}/gh.log'\ncase \"$1 $2\" in\n\
+             'pr create') while [ $# -gt 0 ]; do [ \"$1\" = --head ] && b=$2; shift; done; echo \"https://example.org/pr/$b\" ;;\n\
+             'pr edit') printf '%s' \"$5\" > \"{root}/body-$(basename \"$3\")\" ;;\n\
+             'pr view') echo '{{\"body\":\"\"}}' ;;\n\
+             'pr list') cat '{root}/open.json' ;;\nesac\n"
+        ),
+    )
+    .unwrap();
+    assert!(Command::new("chmod").arg("+x").arg(fake.join("gh")).status().unwrap().success());
+    let path = format!("{}:{}", fake.display(), std::env::var("PATH").unwrap_or_default());
+    Holding { w, path }
+}
+
+impl Holding {
+    fn round(&self) -> Output {
+        git(&self.w.lab, &["fetch", "-q", "--prune"]);
+        bump_with_path(&self.w, &self.path, &["--land"])
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.w.root.join("gh.log")).unwrap_or_default()
+    }
+
+    fn asked(&self, call: &str) -> usize {
+        self.log().lines().filter(|l| l.starts_with(call)).count()
+    }
+
+    /// GitHub's open pull requests: each branch with the body last written to it, at its tip on origin.
+    fn open(&self, branches: &[(u64, &str)]) {
+        self.open_as(branches, false);
+    }
+
+    /// The same, each a draft or not.
+    fn open_as(&self, branches: &[(u64, &str)], draft: bool) {
+        let open: Vec<serde_json::Value> = branches
+            .iter()
+            .map(|(number, branch)| {
+                let leaf = branch.rsplit('/').next().unwrap();
+                let body = std::fs::read_to_string(self.w.root.join(format!("body-{leaf}")))
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "number": number,
+                    "headRefName": branch,
+                    "headRefOid": git(&self.w.bare, &["rev-parse", branch]),
+                    "url": format!("https://example.org/pr/{branch}"),
+                    "body": body,
+                    "title": "chore(deps): a bump (its gate failed)",
+                    "isDraft": draft,
+
+                })
+            })
+            .collect();
+        std::fs::write(self.w.root.join("open.json"), serde_json::Value::from(open).to_string())
+            .unwrap();
+    }
+}
+
+const FIRST: &str = "rhizoid/bump/lpoco-1.1.0";
+const ATTENDED: &str = "rhizoid/bump/lpoco-attended-0.2.0";
+const KB: &str = "rhizoid/bump/acme-kb-0.2.0";
+
+#[test]
+fn a_pin_that_failed_is_held_and_the_next_round_is_not_failed() {
+    let h = holding(PASSING_GATE);
+    let first = h.round();
+    assert_eq!(first.status.code(), Some(1), "a new failure fails the round: {first:?}");
+    assert_eq!(value(&first, "pin.1.landed").as_deref(), Some("no"), "{first:?}");
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    let before = h.asked("pr create");
+
+    let second = h.round();
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert_eq!(value(&second, "pin.1.state").as_deref(), Some("held"), "{second:?}");
+    assert_eq!(value(&second, "pin.1.name").as_deref(), Some("lpoco"));
+    assert_eq!(value(&second, "pin.1.why").as_deref(), Some(&*format!("land: {CHECK_SAID}")));
+    assert_eq!(
+        value(&second, "pin.1.pr").as_deref(),
+        Some("https://example.org/pr/rhizoid/bump/lpoco-1.1.0")
+    );
+    assert_eq!(h.asked("pr create"), before, "nothing is opened again");
+}
+
+#[test]
+fn a_newer_release_failing_the_same_way_stays_held_and_one_failing_otherwise_fails_the_round() {
+    let h = holding(PASSING_GATE);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+
+    repo(&h.w.root.join("acme/tools"), &[("a", "3")], &["lpoco-v1.2.0"]);
+    let newer = h.round();
+    assert_eq!(newer.status.code(), Some(0), "{newer:?}");
+    assert_eq!(value(&newer, "pin.1.state").as_deref(), Some("held"), "{newer:?}");
+    assert_eq!(value(&newer, "pin.1.replaced").as_deref(), Some("#1"), "one item stays open");
+    assert!(value(&newer, "pin.1.why").unwrap().contains("Error 101"));
+
+    h.open(&[(4, "rhizoid/bump/lpoco-1.2.0"), (2, ATTENDED), (3, KB)]);
+    std::fs::write(h.w.root.join("land-says"), "land: a check failed on 2066 - not merged\n")
+        .unwrap();
+    repo(&h.w.root.join("acme/tools"), &[("a", "4")], &["lpoco-v1.3.0"]);
+    let other = h.round();
+    assert_eq!(other.status.code(), Some(1), "another reason is news: {other:?}");
+    assert_eq!(value(&other, "pin.1.state").as_deref(), Some("bumped"));
+}
+
+#[test]
+fn a_held_pin_is_tried_again_when_the_followers_main_moves_and_lands_on_the_same_pull_request() {
+    let h = holding(PASSING_GATE);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    let creates = h.asked("pr create");
+
+    std::fs::write(h.w.lab.join("fix"), "fixed").unwrap();
+    git(&h.w.lab, &["add", "-A"]);
+    git(&h.w.lab, &["commit", "-q", "-m", "the follower is put right"]);
+    git(&h.w.lab, &["push", "-q", "origin", "main"]);
+    std::fs::write(h.w.root.join("land-ok"), "").unwrap();
+    let out = h.round();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(value(&out, "pin.1.landed").as_deref(), Some("yes"), "{out:?}");
+    assert_eq!(h.asked("pr create"), creates, "the pull request is the same");
+    assert!(git(&h.w.bare, &["show", "main:lab.toml"]).contains("lpoco = \"1.1.0\""));
+}
+
+#[test]
+fn a_held_branch_someone_committed_to_is_left_alone() {
+    let h = holding(PASSING_GATE);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+
+    git(&h.w.lab, &["checkout", "-q", "--detach", &format!("origin/{FIRST}")]);
+    std::fs::write(h.w.lab.join("hand"), "by hand").unwrap();
+    git(&h.w.lab, &["add", "-A"]);
+    git(&h.w.lab, &["commit", "-q", "-m", "a hand's fix"]);
+    git(&h.w.lab, &["push", "-q", "origin", &format!("HEAD:{FIRST}")]);
+    git(&h.w.lab, &["checkout", "-q", "main"]);
+    std::fs::write(h.w.lab.join("fix"), "fixed").unwrap();
+    git(&h.w.lab, &["add", "fix"]);
+    git(&h.w.lab, &["commit", "-q", "-m", "main moves"]);
+    git(&h.w.lab, &["push", "-q", "origin", "main"]);
+    let tip = git(&h.w.bare, &["rev-parse", FIRST]);
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    std::fs::write(h.w.root.join("land-ok"), "").unwrap();
+
+    let out = h.round();
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("branch-exists"), "{out:?}");
+    assert_eq!(git(&h.w.bare, &["rev-parse", FIRST]), tip, "not written over");
+}
+
+#[test]
+fn a_gate_failing_twice_is_held_too() {
+    let h = holding(r#"["sh", "-c", "echo 'test result: FAILED. 1 failed'; exit 101"]"#);
+    std::fs::write(h.w.root.join("land-ok"), "").unwrap();
+    let first = h.round();
+    assert_eq!(first.status.code(), Some(1), "{first:?}");
+    h.open(&[(2, ATTENDED)]);
+    let second = h.round();
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert_eq!(value(&second, "pin.2.state").as_deref(), Some("held"), "{second:?}");
+    assert!(value(&second, "pin.2.why").unwrap().contains("gate exit 101"), "{second:?}");
+}
+
+#[test]
+fn a_pull_request_left_open_for_a_pin_that_landed_another_way_is_closed() {
+    let h = holding(PASSING_GATE);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    git(&h.w.lab, &["checkout", "-q", "main"]);
+    let lab = std::fs::read_to_string(h.w.lab.join("lab.toml")).unwrap();
+    std::fs::write(h.w.lab.join("lab.toml"), lab.replace("lpoco = \"1.0.0\"", "lpoco = \"1.1.0\""))
+        .unwrap();
+    git(&h.w.lab, &["commit", "-q", "-am", "the pin, by hand"]);
+    git(&h.w.lab, &["push", "-q", "origin", "main"]);
+
+    let out = h.round();
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("current"), "{out:?}");
+    assert_eq!(value(&out, "pin.1.replaced").as_deref(), Some("#1"), "{out:?}");
+    assert!(h.log().contains("pr close 1"), "{}", h.log());
+}
+
+impl Holding {
+    /// A commit on the follower's main, pushed.
+    fn main_moves(&self, file: &str, text: &str) {
+        git(&self.w.lab, &["pull", "-q", "--rebase", "origin", "main"]);
+        std::fs::write(self.w.lab.join(file), text).unwrap();
+        git(&self.w.lab, &["add", file]);
+        git(&self.w.lab, &["commit", "-q", "-m", "main moves"]);
+        git(&self.w.lab, &["push", "-q", "origin", "main"]);
+    }
+
+    fn says(&self, land: &str) {
+        std::fs::write(self.w.root.join("land-says"), format!("{land}\n{CHECK_SAID}\n")).unwrap();
+    }
+}
+
+#[test]
+fn another_failing_test_behind_the_same_make_error_fails_the_round() {
+    let h = holding(PASSING_GATE);
+    h.says("test follows ... FAILED");
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    h.says("test refuses_an_absolute_name ... FAILED");
+    repo(&h.w.root.join("acme/tools"), &[("a", "3")], &["lpoco-v1.2.0"]);
+    let out = h.round();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+}
+
+#[test]
+fn a_land_that_rebases_and_fails_is_still_recorded_at_the_commit_pushed() {
+    let h = holding(PASSING_GATE);
+    let graph = std::fs::read_to_string(&h.w.graph).unwrap();
+    // land rebases onto a main that moved, its checks fail, and it pushes nothing
+    std::fs::write(
+        &h.w.graph,
+        graph.replace("then cat", "then git commit -q --amend -m rebased; cat").replacen(
+            "else cat",
+            "else git commit -q --amend -m rebased; cat",
+            1,
+        ),
+    )
+    .unwrap();
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    let second = h.round();
+    assert_eq!(value(&second, "pin.1.state").as_deref(), Some("held"), "{second:?}");
+}
+
+#[test]
+fn a_fix_reaching_main_while_land_checks_is_tried_the_next_round() {
+    let h = holding(PASSING_GATE);
+    let graph = std::fs::read_to_string(&h.w.graph).unwrap();
+    // lpoco's first land fails, and main moves while it checks
+    let moving = format!(
+        "else if [ $(git branch --show-current) = {FIRST} ] && [ ! -f {0}/moved ]; then touch {0}/moved; git push -q origin $(git commit-tree -p origin/main -m fixed origin/main^{{tree}}):main; git fetch -q origin; fi; cat",
+        h.w.root.display()
+    );
+    std::fs::write(&h.w.graph, graph.replacen("else cat", &moving, 1)).unwrap();
+    h.round();
+    assert!(h.w.root.join("moved").exists());
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    let next = h.round();
+    assert_eq!(value(&next, "pin.1.landed").as_deref(), Some("no"), "tried again: {next:?}");
+}
+
+#[test]
+fn a_newer_release_never_closes_a_pull_request_a_hand_committed_to() {
+    let h = holding(PASSING_GATE);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    git(&h.w.lab, &["checkout", "-q", "--detach", &format!("origin/{FIRST}")]);
+    std::fs::write(h.w.lab.join("hand"), "by hand").unwrap();
+    git(&h.w.lab, &["add", "hand"]);
+    git(&h.w.lab, &["commit", "-q", "-m", "a hand's fix"]);
+    git(&h.w.lab, &["push", "-q", "origin", &format!("HEAD:{FIRST}")]);
+    git(&h.w.lab, &["checkout", "-q", "main"]);
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+
+    repo(&h.w.root.join("acme/tools"), &[("a", "3")], &["lpoco-v1.2.0"]);
+    let out = h.round();
+    assert_eq!(value(&out, "pin.1.replaced"), None, "{out:?}");
+    assert!(!h.log().contains("pr close 1"), "{}", h.log());
+}
+
+#[test]
+fn a_retry_that_is_refused_is_recorded_and_held_not_failed_every_round() {
+    // once the follower's main holds `extra`, the gate changes a file that is not the bump's: refused
+    let h = holding(r#"["sh", "-c", "test ! -f extra || echo x > stray"]"#);
+    h.round();
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    h.main_moves("extra", "yes");
+    let refused = h.round();
+    assert_eq!(value(&refused, "pin.2.state").as_deref(), Some("refused"), "{refused:?}");
+    h.open(&[(1, FIRST), (2, ATTENDED), (3, KB)]);
+    let next = h.round();
+    assert_eq!(value(&next, "pin.2.state").as_deref(), Some("held"), "{next:?}");
+    assert!(value(&next, "pin.2.why").unwrap().starts_with("refused: "), "{next:?}");
+    assert_eq!(next.status.code(), Some(0), "{next:?}");
+}
+
+#[test]
+fn a_draft_whose_gate_now_passes_is_made_ready_and_loses_its_failure_words_before_landing() {
+    let h = holding(r#"["sh", "-c", "test -f fixed"]"#);
+    std::fs::write(h.w.root.join("land-ok"), "").unwrap();
+    h.round();
+    h.open_as(&[(2, ATTENDED)], true);
+    h.main_moves("fixed", "yes");
+    let out = h.round();
+    assert_eq!(value(&out, "pin.2.landed").as_deref(), Some("yes"), "{out:?}");
+    let log = h.log();
+    assert!(log.contains("pr ready https://example.org/pr/rhizoid/bump/lpoco-attended"), "{log}");
+    assert!(log.contains("pr edit https://example.org/pr/rhizoid/bump/lpoco-attended"), "{log}");
 }

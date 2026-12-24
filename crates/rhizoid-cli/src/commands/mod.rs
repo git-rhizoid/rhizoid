@@ -6,6 +6,7 @@ pub mod bump;
 pub mod check;
 pub mod cutting;
 pub mod follow;
+pub mod held;
 pub mod send_back;
 pub mod status;
 pub mod use_worktree;

@@ -7,6 +7,7 @@ pub mod cutting;
 pub mod finding;
 pub mod follow;
 pub mod graph;
+pub mod held;
 pub mod integration;
 pub mod local_patch;
 pub mod module;

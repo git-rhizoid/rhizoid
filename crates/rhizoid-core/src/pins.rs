@@ -575,6 +575,10 @@ pub enum Bumped {
     Bumped {
         /// The branch.
         branch: String,
+        /// The commit rhizoid made and pushed there.
+        #[serde(skip)]
+        tip: String,
+
         /// Pushed to `origin`.
         pushed: bool,
         /// What the pull request command printed (its address).
@@ -604,6 +608,10 @@ pub enum Bumped {
         /// The branch the failed bump was committed on, when a draft was asked for.
         #[serde(skip_serializing_if = "Option::is_none")]
         branch: Option<String>,
+        /// The commit pushed there.
+        #[serde(skip)]
+        tip: Option<String>,
+
         /// The draft pull request's address.
         #[serde(skip_serializing_if = "Option::is_none")]
         pr: Option<String>,
@@ -885,8 +893,14 @@ fn on_branch(
     change: impl FnOnce(&std::path::Path) -> Result<Bumped, crate::PortError>,
 ) -> Result<Bumped, crate::PortError> {
     let here = git.commit(&format!("refs/heads/{branch}"))?.is_some();
-    if here || git.commit(&format!("refs/remotes/origin/{branch}"))?.is_some() {
-        return Ok(Bumped::BranchExists { branch: branch.to_string() });
+    match at.over {
+        // a held bump tried again makes its branch anew; origin's is written over only at the commit it was
+        Some(_) if here => git.delete_branch(branch)?,
+        Some(_) => {}
+        None if here || git.commit(&format!("refs/remotes/origin/{branch}"))?.is_some() => {
+            return Ok(Bumped::BranchExists { branch: branch.to_string() });
+        }
+        None => {}
     }
     let base = git.commit(at.rev)?.ok_or_else(|| {
         crate::PortError(format!("{}: no {} in the clone (fetch it)", pin.follower, at.rev))
@@ -928,6 +942,8 @@ fn gated(
         exit,
         output: format!("{stdout}{stderr}"),
         branch: None,
+        tip: None,
+
         pr: None,
         pr_error: None,
     }))
@@ -1041,7 +1057,9 @@ fn draft_gated(
         return Ok(failed.out);
     };
     git.commit_files(worktree, files, message)?;
-    git.push(worktree, branch)?;
+    let tip = git.head(worktree)?;
+    push(git, at, worktree, branch)?;
+
     let printed = gate_excerpt(output, BODY_OUTPUT);
     let code = exit.map_or("a signal".to_string(), |c| c.to_string());
     let body = format!(
@@ -1055,16 +1073,12 @@ fn draft_gated(
         .iter()
         .map(|a| a.replace("{branch}", branch).replace("{title}", &title).replace("{body}", &body))
         .collect();
-    let (mut pr, mut pr_error) = (None, None);
-    match cmd.run(&argv, worktree) {
-        Ok((Some(0), stdout, _)) => pr = Some(stdout.trim().to_string()),
-        Ok((_, stdout, stderr)) => pr_error = Some(format!("{stdout}{stderr}").trim().to_string()),
-        Err(e) => pr_error = Some(e.0),
-    }
+    let (pr, pr_error) = opened(cmd, at, &argv, worktree);
     Ok(Bumped::GatedOut {
         exit: *exit,
         output: output.clone(),
         branch: Some(branch.to_string()),
+        tip: Some(tip),
         pr,
         pr_error,
     })
@@ -1082,23 +1096,27 @@ fn commit_push_pr(
     message: &str,
 ) -> Result<Bumped, crate::PortError> {
     git.commit_files(worktree, files, message)?;
+    // the commit rhizoid pushes: land may rebase the branch after, and a hand may add to it
+    let tip = git.head(worktree)?;
     let pushed = at.push || at.pr.is_some();
     if pushed {
-        git.push(worktree, branch)?;
+        push(git, at, worktree, branch)?;
     }
     let (mut pr, mut pr_error) = (None, None);
     if let Some(command) = at.pr {
         let argv: Vec<String> = command.iter().map(|a| a.replace("{branch}", branch)).collect();
-        match cmd.run(&argv, worktree) {
-            Ok((Some(0), stdout, _)) => pr = Some(stdout.trim().to_string()),
-            Ok((_, stdout, stderr)) => {
-                pr_error = Some(format!("{stdout}{stderr}").trim().to_string())
-            }
-            Err(e) => pr_error = Some(e.0),
-        }
+        (pr, pr_error) = opened(cmd, at, &argv, worktree);
     }
     let (mut landed, mut land_error) = (false, None);
-    if let (Some(command), Some(_)) = (at.land, &pr) {
+    // a draft of a gate that now passes is made ready first: a draft cannot be merged
+    if let (Some(over), Some(_)) = (at.over, at.land) {
+        for argv in &over.before_land {
+            if pr_error.is_none() {
+                pr_error = ran(cmd, argv, worktree).err();
+            }
+        }
+    }
+    if let (Some(command), Some(_), None) = (at.land, &pr, &pr_error) {
         match cmd.run(command, worktree) {
             Ok((Some(0), _, _)) => landed = true,
             Ok((exit, stdout, stderr)) => {
@@ -1113,7 +1131,62 @@ fn commit_push_pr(
             Err(e) => land_error = Some(e.0),
         }
     }
-    Ok(Bumped::Bumped { branch: branch.to_string(), pushed, pr, pr_error, landed, land_error })
+    let branch = branch.to_string();
+    Ok(Bumped::Bumped { branch, tip, pushed, pr, pr_error, landed, land_error })
+}
+
+/// What a command said, when it did not end 0.
+fn ran(
+    cmd: &impl crate::CommandPort,
+    argv: &[String],
+    worktree: &std::path::Path,
+) -> Result<(), String> {
+    match cmd.run(argv, worktree) {
+        Ok((Some(0), _, _)) => Ok(()),
+        Ok((_, stdout, stderr)) => Err(format!("{stdout}{stderr}").trim().to_string()),
+        Err(e) => Err(e.0),
+    }
+}
+
+/// Push the bump's branch: new to `origin`, or over the held bump it tries again.
+fn push(
+    git: &impl crate::GitPort,
+    at: &BumpAt,
+    worktree: &std::path::Path,
+    branch: &str,
+) -> Result<(), crate::PortError> {
+    match at.over {
+        Some(over) => git.push_over(worktree, branch, &over.tip),
+        None => git.push(worktree, branch),
+    }
+}
+
+/// The pull request of the pushed branch: the held one, open already, or what the command opens; else why not.
+fn opened(
+    cmd: &impl crate::CommandPort,
+    at: &BumpAt,
+    argv: &[String],
+    worktree: &std::path::Path,
+) -> (Option<String>, Option<String>) {
+    if let Some(over) = at.over {
+        return (Some(over.url.clone()), None);
+    }
+    match cmd.run(argv, worktree) {
+        Ok((Some(0), stdout, _)) => (Some(stdout.trim().to_string()), None),
+        Ok((_, stdout, stderr)) => (None, Some(format!("{stdout}{stderr}").trim().to_string())),
+        Err(e) => (None, Some(e.0)),
+    }
+}
+
+/// A held bump tried again: its branch made anew and written over `origin`'s, its pull request kept.
+pub struct Over {
+    /// The commit `origin`'s branch is at, which the push replaces.
+    pub tip: String,
+    /// The open pull request's address.
+    pub url: String,
+    /// Commands run once the bump is good and before it is landed (argv each): a draft made ready, its title and
+    /// body no longer saying its gate failed.
+    pub before_land: Vec<Vec<String>>,
 }
 
 /// Where a bump happens and how far it goes.
@@ -1131,6 +1204,8 @@ pub struct BumpAt<'a> {
     /// The draft pull request command for a bump whose gate failed (argv; `{branch}`, `{title}` and `{body}` in it
     /// replaced), run once pushed; `None`: a failed gate commits nothing.
     pub draft: Option<&'a [String]>,
+    /// The held bump this one tries again; `None`: a branch that exists already is left (`branch-exists`).
+    pub over: Option<&'a Over>,
 }
 
 #[cfg(test)]

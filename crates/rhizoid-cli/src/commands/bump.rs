@@ -1,15 +1,19 @@
 //! `rhizoid bump [now]` - every pin of a graph in one place: each tool's and each slice's, what it names and the
 //! newest release. With `now`, each pin that is behind and names `rhizoid-bump` as its mover is bumped on a branch of its follower's clone (gated
 //! when the tool says so), pushed and its pull request opened when asked. Slices are moved by `follow`.
-//! It ends 0 when every pin is current (or, with `now`, every pin it moves bumped, or refused only for a standing
-//! reason status reports as drift: its tag name copied), 1 when this run failed at something, 2 when it could not run.
+//! A bump that fails as an earlier one of the same pin did is `held`: recorded in its pull request, tried again when
+//! the source releases or the follower's main moves, and no failure of the round.
+//! It ends 0 when every pin is current (or, with `now`, every pin it moves bumped, held, or refused only for a
+//! standing reason status reports as drift: its tag name copied), 1 when this run failed at something, 2 when it
+//! could not run.
 
+use crate::commands::held::{self, Bumps, Held};
 use crate::git_cli::{GitCli, Programs};
 use crate::git_repos::GitRepos;
-use rhizoid_core::pins::{bump, bump_slice, plan, BumpAt, Bumped, Declared, Kind, Pin};
-use rhizoid_core::{Graph, Repos};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use rhizoid_core::held::Mark;
+use rhizoid_core::pins::{bump, bump_slice, plan, BumpAt, Bumped, Declared, Kind, Over, Pin};
+use rhizoid_core::{GitPort, Graph, Repos};
+use std::path::PathBuf;
 
 /// What bump was asked, with every default already decided.
 pub struct Ask {
@@ -49,10 +53,16 @@ struct Row {
     /// Earlier pull requests could not be read or closed: why.
     #[serde(skip_serializing_if = "Option::is_none")]
     replace_error: Option<String>,
+    /// Why a held pin did not land.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    /// The open pull request a held pin waits in, when this run opened none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_pr: Option<String>,
     /// Refused because a checkout of the follower builds against a worktree of the source: a standing reason
     /// status reports as drift (patched-to-worktree).
     #[serde(skip)]
-    held: bool,
+    standing: bool,
 }
 
 /// Print every pin; whether all is as asked.
@@ -87,13 +97,17 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
             error: None,
             replaced: Vec::new(),
             replace_error: None,
-            held: false,
+            why: None,
+            held_pr: None,
+            standing: false,
             pin,
         };
         // a pin another job moves is listed, never moved here: each pin has one mover
         if ask.now && !row.pin.current() && row.pin.moved_by_bump() {
             // a follower built against a worktree of the source moves nothing until the override is out; one pin's
             // failure is its own: the others are still bumped, and every one is reported
+            let clone = ask.root.join(graph.clone_path(&row.pin.follower));
+            let tried_on = GitCli::new(&clone).commit(&graph.rev).ok().flatten();
             let outcome = match row.pin.tool {
                 Some(t) => {
                     let source = &graph.tools[t].source;
@@ -105,32 +119,23 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
             }
             .and_then(|built_against| match built_against {
                 Some(how) => {
-                    row.held = true;
+                    row.standing = true;
                     Ok(Bumped::Refused { why: format!("built against a worktree: {how}") })
                 }
-                None => bump_unless_copied(ask, &graph, &row.pin),
+                None => bump_unless_copied(ask, &graph, &row.pin, None),
             });
-            match outcome {
-                Ok(outcome) => {
-                    row.state = match &outcome {
-                        Bumped::Bumped { .. } => "bumped",
-                        Bumped::BranchExists { .. } => "branch-exists",
-                        Bumped::GatedOut { .. } => "gated-out",
-                        Bumped::Refused { .. } => "refused",
-                    };
-                    // a newer bump's pull request replaces the earlier ones of the same pin
-                    if let Some((branch, url)) = opened(&outcome) {
-                        let clone = ask.root.join(graph.clone_path(&row.pin.follower));
-                        (row.replaced, row.replace_error) =
-                            replace_earlier(&clone, branch, &row.pin.latest, url);
-                    }
-                    row.bump = Some(outcome);
-                }
+            match outcome.and_then(|o| retry_held(ask, &graph, &mut row, o)) {
+                Ok((outcome, retried)) => settle(ask, &graph, &mut row, outcome, retried, tried_on),
+
                 Err(e) => {
                     row.state = "error";
                     row.error = Some(e);
                 }
             }
+        }
+        // a pin that landed some other way leaves no pull request of its bumps open
+        if ask.now && (ask.pr || ask.land) && row.pin.current() && row.pin.moved_by_bump() {
+            close_landed(ask, &graph, &mut row);
         }
         rows.push(row);
     }
@@ -150,7 +155,8 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
     Ok(rows.iter().filter(|r| !ask.now || r.pin.moved_by_bump()).all(|r| {
         r.replace_error.is_none()
             && match r.state {
-                "current" | "branch-exists" => true,
+                // held: it failed before for this reason and is recorded in its pull request
+                "current" | "branch-exists" | "held" => true,
                 "bumped" => match &r.bump {
                     Some(Bumped::Bumped { pr_error, landed, .. }) => {
                         pr_error.is_none() && (*landed || !ask.land)
@@ -162,17 +168,161 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
                 "refused" => {
                     let drift =
                         !r.pin.copies.is_empty() || r.pin.declared.iter().any(Declared::missing);
-                    ask.now && (drift || r.held)
+                    ask.now && (drift || r.standing)
                 }
                 _ => false,
             }
     }))
 }
 
+/// The held bump this run tried again.
+struct Retried {
+    branch: String,
+    url: String,
+    /// The commit recorded before this try.
+    tip: String,
+    draft: bool,
+}
+
+/// A bump whose branch waits with a recorded failure is tried again, landing, once the follower's main has moved: the
+/// same branch and pull request. Else the row is held, or stays `branch-exists` when nothing is recorded or a hand
+/// took the branch up.
+fn retry_held(
+    ask: &Ask,
+    graph: &Graph,
+    row: &mut Row,
+    outcome: Bumped,
+) -> Result<(Bumped, Option<Retried>), String> {
+    let branch = match &outcome {
+        Bumped::BranchExists { branch } if ask.pr || ask.land => branch.clone(),
+        _ => return Ok((outcome, None)),
+    };
+    let clone = ask.root.join(graph.clone_path(&row.pin.follower));
+    let bumps = Bumps::of(&clone, &row.pin)?;
+    let Some((open, mark)) = bumps.on(&branch).and_then(|o| Some((o, o.mark()?))) else {
+        return Ok((outcome, None));
+    };
+    match held::standing(&clone, &graph.rev, &branch, &mark)? {
+        Held::Retry if ask.land => {}
+        Held::Taken => return Ok((outcome, None)),
+        Held::Waits | Held::Retry => {
+            row.why = Some(mark.reason);
+            row.held_pr = Some(open.url.clone());
+            return Ok((outcome, None));
+        }
+    }
+    let argv = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // a draft was opened saying its gate failed: once the gate passes, neither its state nor its title says so (its
+    // body keeps the record, and whatever a person wrote)
+    let title = open.title.trim_end_matches(" (its gate failed)");
+    let before_land = if open.draft {
+        vec![
+            argv(&["gh", "pr", "ready", &open.url]),
+            argv(&["gh", "pr", "edit", &open.url, "--title", title]),
+        ]
+    } else {
+        Vec::new()
+    };
+
+    let over = Over { tip: open.tip.clone(), url: open.url.clone(), before_land };
+    let retried = Retried {
+        branch: branch.clone(),
+        url: open.url.clone(),
+        tip: open.tip.clone(),
+        draft: open.draft,
+    };
+    Ok((bump_unless_copied(ask, graph, &row.pin, Some(&over))?, Some(retried)))
+}
+
+/// How the pin's bump ended, and what that does to the follower's pull requests: a failure is recorded in the bump's,
+/// one alike an earlier one holds the pin, and a newer bump's replaces the earlier ones. `tried_on` is the follower's
+/// revision as the bump found it: land fetches, so what arrived while it checked is not yet tried.
+fn settle(
+    ask: &Ask,
+    graph: &Graph,
+    row: &mut Row,
+    outcome: Bumped,
+    retried: Option<Retried>,
+    tried_on: Option<String>,
+) {
+    row.state = match &outcome {
+        Bumped::Bumped { .. } => "bumped",
+        Bumped::BranchExists { .. } if row.why.is_some() => "held",
+        Bumped::BranchExists { .. } => "branch-exists",
+        Bumped::GatedOut { .. } => "gated-out",
+        Bumped::Refused { .. } => "refused",
+    };
+    let clone = ask.root.join(graph.clone_path(&row.pin.follower));
+    // the pull request this run wrote to, and the commit its record is of
+    let wrote = match (&outcome, &retried) {
+        (Bumped::Bumped { branch, tip, pr: Some(url), .. }, _) => Some((branch, url, tip)),
+        (Bumped::GatedOut { branch: Some(branch), tip: Some(tip), pr: Some(url), .. }, _) => {
+            Some((branch, url, tip))
+        }
+        // tried again and not even committed: still to be recorded, or every round would try it
+        (Bumped::Refused { .. }, Some(r)) => Some((&r.branch, &r.url, &r.tip)),
+        _ => None,
+    };
+    if let Some((branch, url, pushed)) = wrote {
+        let why = match &outcome {
+            Bumped::Refused { why } => {
+                Some(rhizoid_core::held::reasoned(&format!("refused: {why}")))
+            }
+            _ => rhizoid_core::held::reason(&outcome),
+        };
+        let settled = Bumps::of(&clone, &row.pin).and_then(|bumps| {
+            if let Some(why) = why {
+                let alike = bumps.failed_alike(&why);
+                let tip = held::recorded_tip(&clone, &bumps, branch, pushed)?;
+                let base = tried_on.ok_or_else(|| format!("the clone has no {}", graph.rev))?;
+                held::record(&clone, url, &Mark { tip, base, reason: why.clone() })?;
+                held::forget(&clone, branch)?;
+
+                if alike {
+                    row.state = "held";
+                    row.why = Some(why);
+                    row.held_pr = matches!(outcome, Bumped::Refused { .. }).then(|| url.clone());
+                }
+            }
+            if matches!(outcome, Bumped::GatedOut { .. })
+                && retried.as_ref().is_some_and(|r| !r.draft)
+            {
+                held::draft(&clone, url)?;
+            }
+            let comment = format!("Replaced by {url}, the bump to {}.", row.pin.latest);
+            let (closed, error) = bumps.close(&clone, Some(branch), &comment);
+            row.replaced = closed;
+            error.map_or(Ok(()), Err)
+        });
+        row.replace_error = settled.err();
+    }
+    row.bump = Some(outcome);
+}
+
+/// Close the open pull requests of a current pin's bumps: the pin landed, so what they held is over.
+fn close_landed(ask: &Ask, graph: &Graph, row: &mut Row) {
+    let clone = ask.root.join(graph.clone_path(&row.pin.follower));
+    let closed = held::has_bump_branch(&clone, &row.pin).and_then(|seen| {
+        if !seen {
+            return Ok(());
+        }
+        let comment = format!("The pin is at {} already.", row.pin.latest);
+        let (closed, error) = Bumps::of(&clone, &row.pin)?.close(&clone, None, &comment);
+        row.replaced = closed;
+        error.map_or(Ok(()), Err)
+    });
+    row.replace_error = closed.err();
+}
+
 /// A pin whose tag name is written in more places than its pin file is refused: bump would move one copy of several.
-fn bump_unless_copied(ask: &Ask, graph: &Graph, pin: &Pin) -> Result<Bumped, String> {
+fn bump_unless_copied(
+    ask: &Ask,
+    graph: &Graph,
+    pin: &Pin,
+    over: Option<&Over>,
+) -> Result<Bumped, String> {
     if pin.copies.is_empty() {
-        return bump_one(ask, graph, pin);
+        return bump_one(ask, graph, pin, over);
     }
     Ok(Bumped::Refused {
         why: format!(
@@ -182,7 +332,7 @@ fn bump_unless_copied(ask: &Ask, graph: &Graph, pin: &Pin) -> Result<Bumped, Str
     })
 }
 
-fn bump_one(ask: &Ask, graph: &Graph, pin: &Pin) -> Result<Bumped, String> {
+fn bump_one(ask: &Ask, graph: &Graph, pin: &Pin, over: Option<&Over>) -> Result<Bumped, String> {
     let clone = ask.root.join(graph.clone_path(&pin.follower));
     let git = GitCli::new(&clone);
     let main = git.main_clone().map_err(|e| e.to_string())?;
@@ -196,6 +346,7 @@ fn bump_one(ask: &Ask, graph: &Graph, pin: &Pin) -> Result<Bumped, String> {
         pr: (ask.pr || ask.land).then_some(pr.as_slice()),
         land: if ask.land { graph.bump.land.as_deref() } else { None },
         draft: (ask.pr || ask.land).then_some(draft.as_slice()),
+        over,
     };
     match (pin.tool, pin.slice) {
         (Some(t), _) => bump(&git, &Programs, &graph.tools[t], pin, &at).map_err(|e| e.to_string()),
@@ -244,7 +395,7 @@ fn render(rows: &[Row], json: bool) -> String {
         }
         put(k("state"), r.state);
         match &r.bump {
-            Some(Bumped::Bumped { branch, pushed, pr, pr_error, landed, land_error }) => {
+            Some(Bumped::Bumped { branch, pushed, pr, pr_error, landed, land_error, .. }) => {
                 put(k("branch"), branch);
                 put(k("pushed"), if *pushed { "yes" } else { "no" });
                 if let Some(pr) = pr {
@@ -262,7 +413,7 @@ fn render(rows: &[Row], json: bool) -> String {
                 }
             }
             Some(Bumped::BranchExists { branch }) => put(k("branch"), branch),
-            Some(Bumped::GatedOut { exit, output, branch, pr, pr_error }) => {
+            Some(Bumped::GatedOut { exit, output, branch, pr, pr_error, .. }) => {
                 put(k("gate.exit"), &exit.map_or("signal".to_string(), |e| e.to_string()));
                 // all of it, a line each, so the journal holds what the gate said
                 if output.is_empty() {
@@ -286,6 +437,12 @@ fn render(rows: &[Row], json: bool) -> String {
             Some(Bumped::Refused { why }) => put(k("why"), why),
             None => {}
         }
+        if let Some(why) = &r.why {
+            put(k("why"), why);
+        }
+        if let Some(pr) = &r.held_pr {
+            put(k("pr"), pr);
+        }
         if !r.replaced.is_empty() {
             put(k("replaced"), &r.replaced.join(" "));
         }
@@ -297,83 +454,4 @@ fn render(rows: &[Row], json: bool) -> String {
         }
     }
     out
-}
-
-/// The branch and pull request a bump opened, landed or not: a draft for a failed gate too.
-fn opened(outcome: &Bumped) -> Option<(&str, &str)> {
-    match outcome {
-        Bumped::Bumped { branch, pr: Some(pr), .. } => Some((branch, pr)),
-        Bumped::GatedOut { branch: Some(branch), pr: Some(pr), .. } => Some((branch, pr)),
-        _ => None,
-    }
-}
-
-/// Close the open pull requests of the same pin at an earlier release - branches `PREFIX` + another version, the
-/// prefix being this bump's branch without its release - each with a comment naming the one that replaces it.
-fn replace_earlier(
-    clone: &Path,
-    branch: &str,
-    latest: &str,
-    url: &str,
-) -> (Vec<String>, Option<String>) {
-    let mut closed = Vec::new();
-    let Some(prefix) = branch.strip_suffix(latest) else { return (closed, None) };
-    let gh = |args: &[&str]| -> Result<String, String> {
-        let out = Command::new("gh")
-            .args(args)
-            .current_dir(clone)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run gh: {e}"))?;
-        if !out.status.success() {
-            let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(format!("gh {}: {said}", args.join(" ")));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
-    let list =
-        gh(&["pr", "list", "--state", "open", "--limit", "200", "--json", "number,headRefName"]);
-    let open: Vec<serde_json::Value> = match list
-        .and_then(|l| serde_json::from_str(&l).map_err(|e| format!("gh pr list said no JSON: {e}")))
-    {
-        Ok(open) => open,
-        Err(e) => return (closed, Some(e)),
-    };
-    for pr in open {
-        let (Some(number), Some(head)) = (pr["number"].as_u64(), pr["headRefName"].as_str()) else {
-            continue;
-        };
-        let earlier = head != branch && head.strip_prefix(prefix).is_some_and(is_release);
-        if earlier {
-            let comment = format!("Replaced by {url}, the bump to {latest}.");
-            if let Err(e) = gh(&["pr", "close", &number.to_string(), "--comment", &comment]) {
-                return (closed, Some(e));
-            }
-            closed.push(format!("#{number}"));
-        }
-    }
-    (closed, None)
-}
-
-/// Whether what follows a pin's branch prefix is a release: numbers joined by dots, then the end or a suffix after
-/// `-` or `+` (`0.44.5`, `0.43.0-cut.2`) - never another pin's name (`20-1.0.0` of a tool `node-20` beside `node`).
-fn is_release(rest: &str) -> bool {
-    let head = rest.split(['-', '+']).next().unwrap_or("");
-    let parts: Vec<&str> = head.split('.').collect();
-    parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_release;
-
-    #[test]
-    fn only_a_release_follows_a_pins_prefix() {
-        for yes in ["0.44.5", "1.0", "0.43.0-cut.2", "2.0.0+build"] {
-            assert!(is_release(yes), "{yes}");
-        }
-        for no in ["20-1.0.0", "attended-0.2.0", "1", "", "1.", "v1.0"] {
-            assert!(!is_release(no), "{no}");
-        }
-    }
 }

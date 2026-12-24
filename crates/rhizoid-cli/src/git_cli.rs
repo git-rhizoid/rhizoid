@@ -235,6 +235,12 @@ impl GitPort for GitCli {
         .map(drop)
     }
 
+    fn push_over(&self, path: &Path, branch: &str, old: &str) -> Result<(), PortError> {
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{old}");
+        let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        self.ok_in(path, &["push", "-q", &lease, "origin", &refspec]).map(drop)
+    }
+
     fn show(&self, rev: &str, path: &str) -> Result<Option<Vec<u8>>, PortError> {
         let out = self.run(&self.repo, &["show", &format!("{rev}:{path}")])?;
         Ok(out.status.success().then_some(out.stdout))
