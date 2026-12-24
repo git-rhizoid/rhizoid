@@ -1,7 +1,7 @@
 //! `follow`: lay a release of a source into a base, exactly as ideal-knowledge-base's `bin/follow.sh` does - the
 //! files its `generic` list names, as that release has them; the part of a file between the marker lines; the
 //! base's own files left as they are; the pin moved. What it prints and the files it writes are the shell's, byte
-//! for byte (rhizoid's tests/agree-with-follow.sh runs both and compares), so it can stand in for it.
+//! for byte (rhizoid's tests/follow_agrees.rs runs both and compares), so it can stand in for it.
 //!
 //! The shell's ways are kept where they show: a comparison of two texts ignores their trailing newlines (a shell
 //! command substitution drops them); `generic` lines
@@ -80,6 +80,11 @@ pub fn follow(
         .map(|t| captured(t, "version = \"", "\"").join("\n"))
         .unwrap_or_default();
     let is_own = |f: &str| pin_text.as_deref().is_some_and(|t| reads_as_own(t, f));
+    // refused before anything is laid or removed, an own file's name too
+    if let Some((f, why)) = outside(&generic) {
+        let complaint = format!("follow.sh: {version}'s generic names '{f}', {why} - refused");
+        return Ok(refused(String::new(), complaint, 2));
+    }
 
     let begin = format!("{mark}:begin");
     let io = |e: std::io::Error, p: &Path| PortError(format!("{}: {e}", p.display()));
@@ -220,7 +225,8 @@ pub fn follow(
 }
 
 /// Where file `f` is laid: under the base folder, except the install scripts - the repository's tooling, at its root
-/// `bin/` where `tad init` puts them. A name starting at `/` stays under that folder, as the shell's `"$bd/$f"` does.
+/// `bin/` where `tad init` puts them. A name starting at `/` stays under that folder, as the shell's `"$bd/$f"` does:
+/// `outside` does not see the words of a `#! remove = #...` line, which are removed all the same.
 fn lands_in(root: &Path, base: &Path, f: &str) -> std::path::PathBuf {
     let folder = match f {
         "bin/install-ikb.sh" | "bin/install-tad.sh" => root,
@@ -229,15 +235,32 @@ fn lands_in(root: &Path, base: &Path, f: &str) -> std::path::PathBuf {
     folder.join(f.trim_start_matches('/'))
 }
 
-/// The files a source's `generic` lists: the words of each line that is neither empty nor a comment, as the shell
-/// reads it (`grep -vE '^[[:space:]]*(#|$)'`, then its word split) - space and `#` are ASCII's alone.
-pub(crate) fn listed(generic: &str) -> impl Iterator<Item = &str> {
+/// The first name a source's `generic` gives, listed or removed, that would leave the repository, and why - as
+/// follow.sh since idealkb 0.45.2 reads them (`sed 's/^#! remove = //'`, comments out, then its word split): a `..`
+/// component is said before a leading `/`.
+fn outside(generic: &str) -> Option<(&str, &'static str)> {
     raw_lines(generic)
-        .filter(|l| {
-            let t = l.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
-            !(t.is_empty() || t.starts_with('#'))
-        })
+        .map(|l| l.strip_prefix("#! remove = ").unwrap_or(l))
+        .filter(|l| is_entry(l))
         .flat_map(words)
+        .find_map(|f| {
+            if f.split('/').any(|part| part == "..") {
+                Some((f, "which climbs out of the repository"))
+            } else {
+                f.starts_with('/').then_some((f, "an absolute path"))
+            }
+        })
+}
+
+/// A line that is neither empty nor a comment (`grep -vE '^[[:space:]]*(#|$)'`) - space and `#` are ASCII's alone.
+fn is_entry(line: &str) -> bool {
+    let t = line.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+    !(t.is_empty() || t.starts_with('#'))
+}
+
+/// The files a source's `generic` lists: the words of each entry line, as the shell reads it.
+pub(crate) fn listed(generic: &str) -> impl Iterator<Item = &str> {
+    raw_lines(generic).filter(|l| is_entry(l)).flat_map(words)
 }
 
 /// The files a source's `generic` says its release no longer carries: the words of its `#! remove = ` lines.

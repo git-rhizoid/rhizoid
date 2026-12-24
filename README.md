@@ -484,7 +484,9 @@ line naming the schema of that release (`#:schema https://raw.githubusercontent.
 idealkb.schema.json`, any other `#:schema` line taken out), as follow.sh does since idealkb 0.36. The shell's ways
 are kept too: texts compared
 without their trailing newlines, `generic` lines split on whitespace, and a listed file the release lacks ending it
-there with git's 128.
+there with git's 128. A `generic` name, listed or removed, that is absolute or holds a `..` component is refused
+with follow.sh's words and 2 before anything is laid or removed, an own file's name too (as follow.sh does since
+idealkb 0.45.2).
 
 Where it parts from the shell, on purpose: a marker that is a regular expression to the shell (`#! marker = a.b`) is
 refused (rhizoid takes a plain word); a write that fails (a folder where a file goes) ends it with rhizoid's message

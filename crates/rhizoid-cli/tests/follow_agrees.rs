@@ -287,6 +287,13 @@ fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             origin: None,
+            name: "a removal line the check reads as a comment still removes, its absolute name under the base",
+            releases: kb_tools("#! remove = # gone: /bin/rhizoid-test-old.sh\nqueries/phone.sql\n"),
+            base: vec![("bin/rhizoid-test-old.sh", "old\n"), ("idealkb.toml", folder_pin)],
+            version: "0.2.0",
+        },
+        Scenario {
+            origin: None,
             name: "removed files are deleted and said, an own one too, an install script at the root; one not there is silent",
             releases: kb_tools("#! remove = bin/old.sh queries/old.sql\n#! remove = bin/install-tad.sh\n#! remove = never/there\nqueries/phone.sql\nbin/install-ikb.sh\n"),
             base: vec![
@@ -299,19 +306,6 @@ fn scenarios() -> Vec<Scenario> {
                 ("idealkb.toml", "version = \"0.1.0\"\nown = [\"queries/old.sql\"]\n"),
             ],
             version: "0.2.0",
-        },
-        Scenario {
-            origin: None,
-            name: "a name written from the filesystem's root stays under the base, listed or removed",
-            releases: vec![(
-                "0.1.0",
-                vec![
-                    ("generic", "#! from = d\n#! remove = /bin/rhizoid-test-old.sh\n/q.sql\n"),
-                    ("d/q.sql", "-- q\n"),
-                ],
-            )],
-            base: vec![("bin/rhizoid-test-old.sh", "old\n")],
-            version: "0.1.0",
         },
         Scenario {
             origin: None,
@@ -505,7 +499,67 @@ fn scenarios() -> Vec<Scenario> {
     ];
     all.extend(schema_lines);
     all.extend(tools);
+    all.extend(REFUSALS.map(|(name, generic, ..)| refusal(name, generic)));
     all
+}
+
+/// Generic lists naming a path that climbs out of the repository or is absolute - refused since idealkb 0.45.2,
+/// before anything is laid - each with the name and why rhizoid must say, as follow.sh says them.
+const REFUSALS: [(&str, &str, &str, &str); 7] = [
+    ("a listed name climbing out", "q.sql\n../outside.sh\n", "../outside.sh", CLIMBS),
+    (
+        "a climb from further down, and one that would stay inside",
+        "q.sql a/../q.sql\n",
+        "a/../q.sql",
+        CLIMBS,
+    ),
+    ("a name ending in ..", "q.sql\na/..\n", "a/..", CLIMBS),
+    ("an absolute listed name", "q.sql\n/rhizoid-test.sql\n", "/rhizoid-test.sql", ABSOLUTE),
+    (
+        "an absolute removal, before a climbing listed name: the first is named",
+        "#! remove = /bin/rhizoid-test-old.sh\n../q.sql\n",
+        "/bin/rhizoid-test-old.sh",
+        ABSOLUTE,
+    ),
+    ("a climbing removal", "q.sql\n#! remove = old.sh ../outside.sh\n", "../outside.sh", CLIMBS),
+    (
+        "an absolute name that also climbs, an own one: said to climb",
+        "q.sql\n/a/../own.sql\n",
+        "/a/../own.sql",
+        CLIMBS,
+    ),
+];
+const CLIMBS: &str = "which climbs out of the repository";
+const ABSOLUTE: &str = "an absolute path";
+
+fn refusal(name: &'static str, generic: &'static str) -> Scenario {
+    Scenario {
+        origin: None,
+        name,
+        releases: vec![("0.1.0", vec![("generic", generic), ("q.sql", "-- q\n")])],
+        base: vec![
+            ("old.sh", "old\n"),
+            ("idealkb.toml", "version = \"0.0.1\"\nown = [\"/a/../own.sql\"]\n"),
+        ],
+        version: "0.1.0",
+    }
+}
+
+#[test]
+fn a_name_outside_the_repository_is_refused_before_anything_is_laid() {
+    for (name, generic, bad, why) in REFUSALS {
+        let s = refusal(name, generic);
+        let (src, a, b) = build(&s);
+        let out = rhizoid(&src, &b, s.version);
+        assert_eq!(out.status.code(), Some(2), "{name}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{name}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("follow.sh: 0.1.0's generic names '{bad}', {why} - refused\n"),
+            "{name}"
+        );
+        assert_eq!(tree(&b), tree(&a), "{name}: nothing laid or removed");
+    }
 }
 
 /// Build a scenario: its source, and its base twice (one for the shell, one for rhizoid).
@@ -551,8 +605,10 @@ fn rhizoid_follow_lays_and_says_what_follow_sh_does_byte_for_byte() {
         assert_eq!(
             String::from_utf8_lossy(&ours.stdout),
             String::from_utf8_lossy(&shell.stdout),
-            "{}: what was said",
-            s.name
+            "{}: what was said (rhizoid ended {:?}: {})",
+            s.name,
+            ours.status,
+            String::from_utf8_lossy(&ours.stderr)
         );
         assert_eq!(ours.status.code(), shell.status.code(), "{}: how it ended", s.name);
         assert_eq!(
