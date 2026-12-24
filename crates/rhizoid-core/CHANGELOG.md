@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.6.0](https://github.com/git-rhizoid/rhizoid/compare/v0.5.5...v0.6.0) - 2026-12-24
+
+### Added
+
+- *(bump)* a pin failing the same way again is held, not a failed round ([#113](https://github.com/git-rhizoid/rhizoid/pull/113))
+
 ## [0.5.5](https://github.com/git-rhizoid/rhizoid/compare/v0.5.4...v0.5.5) - 2026-12-24
 
 ### Fixed
