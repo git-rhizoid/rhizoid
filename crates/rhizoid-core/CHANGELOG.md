@@ -1,6 +1,12 @@
 # Changelog
 
 All notable changes to this project are documented here.
+## [0.5.5](https://github.com/git-rhizoid/rhizoid/compare/v0.5.4...v0.5.5) - 2026-12-24
+
+### Fixed
+
+- *(follow)* refuse an absolute or .. name as follow.sh does since idealkb 0.45.2 ([#111](https://github.com/git-rhizoid/rhizoid/pull/111))
+
 ## [0.5.4](https://github.com/git-rhizoid/rhizoid/compare/v0.5.3...v0.5.4) - 2026-12-24
 
 ### Fixed
