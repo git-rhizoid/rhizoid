@@ -834,8 +834,10 @@ pub fn bump_slice(
             });
         }
         let files = git.changed_files(worktree)?;
+        let subject = format!("chore(deps): follow {} {old} -> {}", slice.source, pin.latest);
+        // the branch, not yet committed to, is the base the worktree was cut from
+        let message = with_takes_out(git, &format!("refs/heads/{branch}"), &subject, &files)?;
         if let Some(out) = gated(cmd, slice.gate.as_deref(), worktree)? {
-            let message = format!("chore(deps): follow {} {old} -> {}", slice.source, pin.latest);
             let failed = Failed { gate: slice.gate.as_deref().unwrap_or_default(), out };
             return draft_gated(git, cmd, at, worktree, &branch, &files, &message, failed);
         }
@@ -850,9 +852,26 @@ pub fn bump_slice(
                 ),
             });
         }
-        let message = format!("chore(deps): follow {} {old} -> {}", slice.source, pin.latest);
         commit_push_pr(git, cmd, at, worktree, &branch, &files, &message)
     })
+}
+
+/// The commit message of a slice bump: `subject`, and a `Takes-out: PATH` line for each file follow laid that `base`
+/// already had (so it is modified or deleted), as idealkb's update-pins.sh names them - what `land`'s stale-tree
+/// guard reads as taken out on purpose.
+fn with_takes_out(
+    git: &impl crate::GitPort,
+    base: &str,
+    subject: &str,
+    laid: &[String],
+) -> Result<String, crate::PortError> {
+    let mut lines = String::new();
+    for f in laid {
+        if git.show(base, f)?.is_some() {
+            lines.push_str(&format!("\nTakes-out: {f}"));
+        }
+    }
+    Ok(if lines.is_empty() { subject.to_string() } else { format!("{subject}\n{lines}") })
 }
 
 /// Run a change on a fresh branch of the follower's clone, from the graph's revision, in a worktree of its own:
@@ -1031,7 +1050,7 @@ fn draft_gated(
          Only the pin and the files committed with it are here; anything else the gate changed is not.\n",
         failed.gate.join(" ").chars().take(1000).collect::<String>()
     );
-    let title = format!("{message} (its gate failed)");
+    let title = format!("{} (its gate failed)", message.lines().next().unwrap_or_default());
     let argv: Vec<String> = command
         .iter()
         .map(|a| a.replace("{branch}", branch).replace("{title}", &title).replace("{body}", &body))

@@ -321,7 +321,9 @@ request could not be opened (`pin.N.pr_error`) waits for a hand, as a later run 
 the follower's `origin`, `--pr` also opens its pull request (`gh pr create --fill`). A branch already there is
 `branch-exists`. A slice pin of its own that is behind is moved through `follow` the same way: a branch
 `rhizoid/bump/OWNER-REPO-VERSION`, the release laid into the fresh worktree as idealkb's follow.sh lays it (the pin moved
-with it), the slice's `gate` passed, and every file follow laid committed; a follower that changed a generic file
+with it), the slice's `gate` passed, and every file follow laid committed, the commit naming each followed file it
+changes or deletes (the list's, the `#! remove` ones and the pin) on a `Takes-out: PATH` line, as update-pins does and
+`land`'s stale-tree guard reads it; a follower that changed a generic file
 (follow's 3) is `refused` - left for a hand, as update-pins leaves it; so is a release whose list (or `#! remove = FILE` line: follow
 deletes that file) names a path outside the follower, one whose pin file is not the graph's, and a gate that changed more than follow laid. The
 follower's own checkout is never touched, and the worktree always goes. The commit is the pin and the files the tool names in `also`: a gate that changes any other

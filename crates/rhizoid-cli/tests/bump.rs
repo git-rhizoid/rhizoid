@@ -1262,3 +1262,83 @@ fn a_rev_behind_beside_stale_copies_moves_both_in_one_commit() {
         "device.toml\nparts/core.toml"
     );
 }
+
+/// The slice world with a next release that rewrites `k`, adds `new` and removes `old`, followed by a base in the
+/// folder `kb/` (tad.toml) that holds `old` and `same`; `same` is listed and unchanged.
+fn removing_world() -> World {
+    let w = world(PASSING_GATE);
+    repo(
+        &w.lab,
+        &[
+            ("tad.toml", "base = \"kb\"\n"),
+            ("kb/queries/k.sql", "-- k v1\n"),
+            ("kb/queries/old.sql", "-- old\n"),
+            ("kb/queries/same.sql", "-- same\n"),
+        ],
+        &[],
+    );
+    git(&w.lab, &["push", "-q", "origin", "main"]);
+    repo(
+        &w.root.join("acme/kb"),
+        &[
+            (
+                "generic",
+                "#! remove = queries/old.sql\nqueries/k.sql\nqueries/new.sql\nqueries/same.sql\n",
+            ),
+            ("queries/k.sql", "-- k v3\n"),
+            ("queries/new.sql", "-- new\n"),
+            ("queries/same.sql", "-- same\n"),
+        ],
+        &["v0.3.0"],
+    );
+    w
+}
+
+// update-pins.sh's rule (idealkb bin/pin-takes-out.sh): the followed files the commit changes or deletes, each on a
+// `Takes-out: PATH` line, which is what land's stale-tree guard reads; a file the pin only adds is not one
+const TAKEN: [&str; 3] =
+    ["Takes-out: idealkb.toml", "Takes-out: kb/queries/k.sql", "Takes-out: kb/queries/old.sql"];
+
+fn taken(dir: &Path, branch: &str) -> Vec<String> {
+    let body = git(dir, &["log", "-1", "--format=%b", branch]);
+    let mut lines: Vec<String> =
+        body.lines().filter(|l| l.starts_with("Takes-out: ")).map(str::to_string).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn a_slice_bump_names_each_followed_file_it_removes_or_changes_in_takes_out_lines() {
+    let w = removing_world();
+    let out = w.bump(&["now", "--only", "acme/lab"]);
+    assert_eq!(value(&out, "pin.3.state").as_deref(), Some("bumped"), "{out:?}");
+    let branch = "rhizoid/bump/acme-kb-0.3.0";
+    assert_eq!(
+        git(&w.lab, &["diff", "--name-status", "origin/main", branch]),
+        "M\tidealkb.toml\nM\tkb/queries/k.sql\nA\tkb/queries/new.sql\nD\tkb/queries/old.sql"
+    );
+    assert_eq!(taken(&w.lab, branch), TAKEN);
+    assert_eq!(
+        git(&w.lab, &["log", "-1", "--format=%s", branch]),
+        "chore(deps): follow acme/kb 0.1.0 -> 0.3.0"
+    );
+}
+
+#[test]
+fn a_gated_slice_bumps_draft_names_what_it_takes_out_and_keeps_its_title_one_line() {
+    let w = removing_world();
+    let graph = std::fs::read_to_string(&w.graph).unwrap();
+    std::fs::write(
+        &w.graph,
+        graph
+            .replace("marker = \"kb\"\n", "marker = \"kb\"\ngate = [\"sh\", \"-c\", \"exit 6\"]\n"),
+    )
+    .unwrap();
+    let path = fake_gh(&w);
+    let out = bump_with_path(&w, &path, &["--pr", "--only", "acme/lab"]);
+    assert_eq!(value(&out, "pin.3.draft").as_deref(), Some("yes"), "{out:?}");
+    assert_eq!(taken(&w.bare, "rhizoid/bump/acme-kb-0.3.0"), TAKEN);
+    let said = std::fs::read_to_string(w.root.join("gh.log")).unwrap();
+    assert!(said.contains("follow acme/kb 0.1.0 -> 0.3.0 (its gate failed)"), "{said}");
+    assert!(!said.contains("Takes-out"), "the title stays the subject: {said}");
+}
