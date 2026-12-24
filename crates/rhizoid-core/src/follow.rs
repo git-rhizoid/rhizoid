@@ -8,7 +8,10 @@
 //! split on whitespace; marker lines are found by `MARK:begin` and `MARK:end`; a file the list names that the
 //! release lacks ends it there, with git's exit code 128, as `set -e` ends the shell.
 
+mod places;
+
 use crate::ports::{CommandPort, GitPort, PortError};
+use places::Repository;
 use std::path::Path;
 
 /// What one follow said and how it ended: 0 when the base had no change of its own to a generic file, 3 when it
@@ -68,23 +71,47 @@ pub fn follow(
         return Ok(refused(String::new(), format!("follow: the marker {mark:?} is a regular expression to the shell; rhizoid takes a plain word"), 2));
     }
     let from = header("from").unwrap_or_default();
-    let pin = root.join(&pin_name);
+    // the shell's "$root/$pinname": an absolute name (refused below) is never read where it points
+    let pin = root.join(pin_name.trim_start_matches('/'));
     let base = match base_folder(root) {
         Ok(dir) => dir,
         Err(complaint) => return Ok(refused(String::new(), complaint, 2)),
     };
     let base = base.as_path();
-    let pin_text = std::fs::read(&pin).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    // a pin that is there and cannot be read ends the shell at its `sed`: never taken for one to make anew
+    let pin_text = match std::fs::read(&pin) {
+        Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(e) if pin.is_file() => {
+            let e = e.to_string();
+            let why = e.split(" (os error").next().unwrap_or_default();
+            let complaint = format!("sed: can't read {}: {why}", pin.display());
+            return Ok(refused(String::new(), complaint, 2));
+        }
+        Err(_) => None,
+    };
     let old = pin_text
         .as_deref()
         .map(|t| captured(t, "version = \"", "\"").join("\n"))
         .unwrap_or_default();
     let is_own = |f: &str| pin_text.as_deref().is_some_and(|t| reads_as_own(t, f));
-    // refused before anything is laid or removed, an own file's name too
-    // follow.sh does not check the pin's name and writes it; an absolute one would leave `root.join` behind
-    if let Some(why) = refusal(&generic).or_else(|| leaves(&pin_name)) {
-        let complaint = format!("follow.sh: {version}'s generic {why} - refused");
-        return Ok(refused(String::new(), complaint, 2));
+    // refused before anything is laid or removed, an own file's name too, in follow.sh's order: the names `generic`
+    // lists and removes, the pin's name and place, the folder served from, then each file's place
+    let named = |why: String| format!("{version}'s generic {why}");
+    let why = match refusal(&generic).or_else(|| bad_path(&pin_name)) {
+        Some(why) => Some(named(why)),
+        None => {
+            let repository = Repository::at(root)?;
+            match repository.refuses(root, &pin_name)? {
+                Some(why) => Some(why),
+                None => match bad_path(from.strip_suffix('/').unwrap_or(&from)) {
+                    Some(why) => Some(named(why)),
+                    None => refused_place(&repository, root, base, &generic)?,
+                },
+            }
+        }
+    };
+    if let Some(why) = why {
+        return Ok(refused(String::new(), format!("follow.sh: {why} - refused"), 2));
     }
 
     let begin = format!("{mark}:begin");
@@ -203,7 +230,7 @@ pub fn follow(
         )
         .into_bytes(),
     };
-    std::fs::write(&pin, &moved).map_err(|e| io(e, &pin))?;
+    replace_pin(&pin, &moved).map_err(|e| io(e, &pin))?;
     let want = format!("version = \"{version}\"");
     if !moved.split(|c| *c == b'\n').any(|l| l == want.as_bytes()) {
         return Ok(Followed {
@@ -218,35 +245,92 @@ pub fn follow(
     let on_github = origin_url.as_deref().is_some_and(|u| u.contains("github.com"));
     if !origin.is_empty() && pin_name == "idealkb.toml" && on_github {
         let named = name_schema(&moved, &origin, version);
-        std::fs::write(&pin, named).map_err(|e| io(e, &pin))?;
+        replace_pin(&pin, &named).map_err(|e| io(e, &pin))?;
     }
     let before = if old.is_empty() { "not followed before" } else { old.as_str() };
     said.push_str(&format!("{who} {version}: {before} -> {version}\n"));
     Ok(Followed { said, complained, code: if drift { 3 } else { 0 } })
 }
 
+/// Write the pin as `sed -i` does: a new file put under its name, its mode kept, so a pin that is also a file
+/// elsewhere is not written through and a read-only one moves.
+fn replace_pin(pin: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut new = pin.as_os_str().to_owned();
+    new.push(format!(".rhizoid-{}", std::process::id()));
+    let new = std::path::PathBuf::from(new);
+    // create_new: never a file or a link already there
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&new)?;
+    let written = file
+        .write_all(text)
+        .and_then(|()| match std::fs::metadata(pin) {
+            Ok(old) => file.set_permissions(old.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|()| std::fs::rename(&new, pin));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
+/// Why the place of a listed or removed file is refused: each as follow.sh takes them, in `generic`'s order.
+fn refused_place(
+    repository: &Repository,
+    root: &Path,
+    base: &Path,
+    generic: &str,
+) -> Result<Option<String>, PortError> {
+    for f in places_named(generic) {
+        if let Some(why) = repository.refuses(folder_of(root, base, f), f)? {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+/// The files a source's `generic` lays or removes, in its order. A removal starting with `#` is one too: follow.sh's
+/// check reads it as a comment, its removal does not.
+fn places_named(generic: &str) -> impl Iterator<Item = &str> {
+    raw_lines(generic).flat_map(|line| {
+        let removal = line.strip_prefix("#! remove = ");
+        removal.or_else(|| is_entry(line).then_some(line)).into_iter().flat_map(words)
+    })
+}
+
 /// Where file `f` is laid: under the base folder, except the install scripts - the repository's tooling, at its root
 /// `bin/` where `tad init` puts them.
 fn lands_in(root: &Path, base: &Path, f: &str) -> std::path::PathBuf {
-    let folder = match f {
-        "bin/install-ikb.sh" | "bin/install-tad.sh" => root,
-        _ => base,
-    };
-    folder.join(f)
+    folder_of(root, base, f).join(f)
 }
 
-/// What follow.sh since idealkb 0.46.2 refuses a source's `generic` for, in its words: first a listed name that
-/// would leave the repository, then each `#! remove = ` value, which names one path and stays inside it too. Every
-/// removal is checked, a last line without a newline also - follow.sh's `read` drops that one.
+/// The folder `f` is laid in.
+fn folder_of<'a>(root: &'a Path, base: &'a Path, f: &str) -> &'a Path {
+    match f {
+        "bin/install-ikb.sh" | "bin/install-tad.sh" => root,
+        _ => base,
+    }
+}
+
+/// What follow.sh since idealkb 0.46.6 refuses a source's `generic` for by name, in its words: first a listed name
+/// that would leave the repository or is in `.git`, then each `#! remove = ` value, which names one path and is such a
+/// name too.
 fn refusal(generic: &str) -> Option<String> {
-    listed(generic).find_map(leaves).or_else(|| {
+    listed(generic).find_map(bad_path).or_else(|| {
         removal_values(generic).find_map(|value| {
             if value.is_empty() || value.contains(is_space) {
                 Some(format!("has the removal '{value}': a removal names one path"))
             } else {
-                leaves(value)
+                bad_path(value)
             }
         })
+    })
+}
+
+/// Why follow neither writes nor deletes the path `f`, by its name: it would leave the repository, or is in `.git`.
+fn bad_path(f: &str) -> Option<String> {
+    leaves(f).or_else(|| {
+        f.split('/').any(|part| part == ".git").then(|| format!("names '{f}' inside .git"))
     })
 }
 

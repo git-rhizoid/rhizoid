@@ -71,20 +71,22 @@ fn source(root: &Path, releases: &[(&str, &[(&str, &str)])]) -> PathBuf {
     src
 }
 
-/// Every file under `dir`, by path, with its bytes.
+/// Every file under `dir`, by path, with its bytes; a symlink by where it points, never followed.
 fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).unwrap() {
             let p = e.unwrap().path();
-            if p.is_dir() {
+            let name = p.strip_prefix(dir).unwrap().display().to_string();
+            let kind = std::fs::symlink_metadata(&p).unwrap().file_type();
+            if kind.is_symlink() {
+                let to = std::fs::read_link(&p).unwrap();
+                out.insert(name, format!("-> {}", to.display()).into_bytes());
+            } else if kind.is_dir() {
                 stack.push(p);
             } else {
-                out.insert(
-                    p.strip_prefix(dir).unwrap().display().to_string(),
-                    std::fs::read(&p).unwrap(),
-                );
+                out.insert(name, std::fs::read(&p).unwrap());
             }
         }
     }
@@ -504,9 +506,10 @@ fn scenarios() -> Vec<Scenario> {
 }
 
 /// Generic lists follow.sh refuses, before anything is laid: a path that climbs out of the repository or is absolute
-/// (since idealkb 0.45.2), and a removal that does not name one path (since 0.46.2) - each with the name and what
-/// follow.sh says of it. The listed names are checked first, then every removal.
-const REFUSALS: [(&str, &str, &str); 14] = [
+/// (since idealkb 0.45.2), a removal that does not name one path (since 0.46.2), the last one without a newline too
+/// (since 0.46.5), and a path inside `.git`, the pin file's name and the folder served from (since 0.46.6) - each with
+/// the name and what follow.sh says of it. The listed names are checked first, then every removal, the pin, the folder.
+const REFUSALS: [(&str, &str, &str); 25] = [
     (
         "a listed name climbing out",
         "q.sql\n../outside.sh\n",
@@ -569,6 +572,45 @@ const REFUSALS: [(&str, &str, &str); 14] = [
         "q.sql\n#! remove = old.sh\r\n",
         "has the removal 'old.sh\r': a removal names one path",
     ),
+    (
+        "a climbing removal on a last line without a newline",
+        "q.sql\n#! remove = ../out/file",
+        "names '../out/file', which climbs out of the repository",
+    ),
+    (
+        "a removal of two words on a last line without a newline",
+        "q.sql\n#! remove = # x ../out/file",
+        "has the removal '# x ../out/file': a removal names one path",
+    ),
+    (
+        "a listed .git/config",
+        "#! from = d/\nq.sql\n.git/config\n",
+        "names '.git/config' inside .git",
+    ),
+    (
+        "a listed name in a .git further down",
+        "a/.git/hooks/x\n",
+        "names 'a/.git/hooks/x' inside .git",
+    ),
+    ("a listed .git itself", ".git\n", "names '.git' inside .git"),
+    ("a removal inside .git", "q.sql\n#! remove = .git/index\n", "names '.git/index' inside .git"),
+    (
+        "a pin name climbing out",
+        "#! pin = ../p.toml\nq.sql\n",
+        "names '../p.toml', which climbs out of the repository",
+    ),
+    (
+        "an absolute pin name",
+        "#! pin = /tmp/rhizoid-test-pin.toml\nq.sql\n",
+        "names '/tmp/rhizoid-test-pin.toml', an absolute path",
+    ),
+    ("a pin inside .git", "#! pin = .git/config\nq.sql\n", "names '.git/config' inside .git"),
+    (
+        "a folder served from that climbs out",
+        "#! from = ../x/\nq.sql\n",
+        "names '../x', which climbs out of the repository",
+    ),
+    ("an absolute folder served from", "#! from = /x/\nq.sql\n", "names '/x', an absolute path"),
 ];
 
 fn refusal(name: &'static str, generic: &'static str) -> Scenario {
@@ -584,60 +626,394 @@ fn refusal(name: &'static str, generic: &'static str) -> Scenario {
     }
 }
 
-/// follow.sh 0.46.3 reads its removals with `read`, which drops a last line that has no newline: that one goes
-/// unchecked there and deletes outside the repository. rhizoid checks every removal - the one place it is stricter
-/// than the shell, so this is not in the comparison with it.
+/// An empty removal on a last line without a newline: follow.sh's loop takes it for the end of its input and goes on;
+/// rhizoid refuses it as it refuses any empty removal, so this is not in the comparison.
 #[test]
-fn a_last_removal_line_without_a_newline_is_refused_too() {
-    for (generic, why) in [
+fn an_empty_last_removal_without_a_newline_is_refused_too() {
+    let s = refusal("unterminated", "q.sql\n#! remove = ");
+    let (src, a, b) = build(&s);
+    let out = rhizoid(&src, &b, s.version);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "follow.sh: 0.1.0's generic has the removal '': a removal names one path - refused\n"
+    );
+    assert_eq!(tree(&b), tree(&a), "nothing laid or removed");
+}
+
+/// What a follower holds, in a folder of its own beside an `outside` one that nothing may touch.
+struct Held {
+    name: &'static str,
+    generic: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    links: &'static [(&'static str, &'static str)],
+}
+
+const PIN: (&str, &str) = ("idealkb.toml", "version = \"0.0.1\"\nown = []\n");
+const OUTSIDE: &[(&str, &str)] = &[("victim", "keep\n"), ("q.sql", "keep\n"), ("new", "keep\n")];
+const LAID_OUTSIDE: &str = "would be laid outside the repository through a symlink";
+const IS_A_LINK: &str = "is a symlink in this base";
+
+/// A source of one release and two copies of the follower, each at ROOT/SIDE/repo with ROOT/SIDE/outside.
+fn hold(h: &Held) -> (PathBuf, PathBuf, PathBuf) {
+    let root = tempdir("held");
+    let files: &[(&str, &str)] = &[
+        ("generic", h.generic),
+        ("q.sql", "-- q\n"),
+        ("first.sql", "-- first\n"),
+        ("d/q.sql", "-- d q\n"),
+        ("newdir/a", "a\n"),
+        ("link/b", "b\n"),
+        ("cfg/config", "[core]\n"),
+        ("meta/config", "[core]\n"),
+        ("bin/install-ikb.sh", "# ikb\n"),
+    ];
+    let src = source(&root, &[("0.1.0", files)]);
+    let repos = ["shell", "rhizoid"].map(|side| {
+        let repo = root.join(side).join("repo");
+        write(&root.join(side).join("outside"), OUTSIDE);
+        write(&repo, h.files);
+        for (link, to) in h.links {
+            let link = repo.join(link);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(to, link).unwrap();
+        }
+        repo
+    });
+    let [a, b] = repos;
+    (src, a, b)
+}
+
+fn untouched(repo: &Path, name: &str) {
+    let outside = repo.parent().unwrap().join("outside");
+    let want: BTreeMap<String, Vec<u8>> =
+        OUTSIDE.iter().map(|(p, t)| (p.to_string(), t.as_bytes().to_vec())).collect();
+    assert_eq!(tree(&outside), want, "{name}: outside the repository");
+}
+
+/// follow.sh since idealkb 0.46.6 refuses these before anything is laid, and lays the last: rhizoid byte for byte.
+#[test]
+fn what_the_follower_holds_is_refused_or_laid_as_follow_sh_does() {
+    let held = |name, generic, files, links, why: Option<(&str, &str)>| {
         (
-            "q.sql\n#! remove = ../out/file",
-            "names '../out/file', which climbs out of the repository",
+            Held { name, generic, files, links },
+            why.map(|(f, w)| format!("follow.sh: '{f}' {w} - refused\n")),
+        )
+    };
+    let cases = [
+        held(
+            "a listed file that is a symlink out",
+            "first.sql\nq.sql\n",
+            &[PIN],
+            &[("q.sql", "../outside/q.sql")],
+            Some(("q.sql", IS_A_LINK)),
         ),
-        (
-            "q.sql\n#! remove = # x ../out/file",
-            "has the removal '# x ../out/file': a removal names one path",
+        held(
+            "a symlink that stays inside is refused too",
+            "q.sql\n",
+            &[PIN, ("real", "r\n")],
+            &[("q.sql", "real")],
+            Some(("q.sql", IS_A_LINK)),
         ),
-    ] {
-        let s = refusal("unterminated", generic);
-        let (src, a, b) = build(&s);
-        let outside = b.parent().unwrap().join("out/file");
-        write(b.parent().unwrap(), &[("out/file", "keep\n")]);
-        let out = rhizoid(&src, &b, s.version);
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        held(
+            "a dangling symlink, where cp refuses",
+            "q.sql\n",
+            &[PIN],
+            &[("q.sql", "../outside/made")],
+            Some(("q.sql", IS_A_LINK)),
+        ),
+        held(
+            "a listed file under a symlinked folder",
+            "first.sql\nd/q.sql\n",
+            &[PIN],
+            &[("d", "../outside")],
+            Some(("d/q.sql", LAID_OUTSIDE)),
+        ),
+        held(
+            "a removal under a symlinked folder",
+            "q.sql\n#! remove = d/victim\n",
+            &[PIN],
+            &[("d", "../outside")],
+            Some(("d/victim", LAID_OUTSIDE)),
+        ),
+        held(
+            "a removal that is a symlink",
+            "q.sql\n#! remove = old\n",
+            &[PIN],
+            &[("old", "../outside/victim")],
+            Some(("old", IS_A_LINK)),
+        ),
+        held(
+            "the pin a symlink",
+            "q.sql\n",
+            &[],
+            &[("idealkb.toml", "../outside/victim")],
+            Some(("idealkb.toml", IS_A_LINK)),
+        ),
+        held(
+            "the pin under a symlinked folder",
+            "#! pin = d/p.toml\nq.sql\n",
+            &[],
+            &[("d", "../outside")],
+            Some(("d/p.toml", LAID_OUTSIDE)),
+        ),
+        held(
+            "an own file that is a symlink",
+            "q.sql\n",
+            &[("idealkb.toml", "version = \"0.0.1\"\nown = [\"q.sql\"]\n")],
+            &[("q.sql", "../outside/q.sql")],
+            Some(("q.sql", IS_A_LINK)),
+        ),
+        held(
+            "an install script's folder at the root",
+            "bin/install-ikb.sh\n",
+            &[PIN, ("tad.toml", "base = \"kb\"\n"), ("kb/.keep", "")],
+            &[("bin", "../outside")],
+            Some(("bin/install-ikb.sh", LAID_OUTSIDE)),
+        ),
+        held(
+            "the base folder a symlink out",
+            "q.sql\n",
+            &[PIN, ("tad.toml", "base = \"kb\"\n")],
+            &[("kb", "../outside")],
+            Some(("q.sql", LAID_OUTSIDE)),
+        ),
+        held(
+            "a symlinked folder that stays inside is laid through",
+            "d/q.sql\n",
+            &[PIN, ("real/.keep", "")],
+            &[("d", "real")],
+            None,
+        ),
+    ];
+    let kb = std::env::var_os("RHIZOID_IDEALKB").map(PathBuf::from);
+    for (h, refused) in cases {
+        let (src, a, b) = hold(&h);
+        let before = tree(&b);
+        let ours = rhizoid(&src, &b, "0.1.0");
+        let name = h.name;
+        match &refused {
+            Some(complaint) => {
+                assert_eq!(ours.status.code(), Some(2), "{name}: {ours:?}");
+                assert_eq!(String::from_utf8_lossy(&ours.stdout), "", "{name}");
+                assert_eq!(&String::from_utf8_lossy(&ours.stderr), complaint, "{name}");
+                assert_eq!(tree(&b), before, "{name}: nothing laid or removed");
+            }
+            None => assert_eq!(ours.status.code(), Some(0), "{name}: {ours:?}"),
+        }
+        untouched(&b, name);
+        let Some(kb) = &kb else { continue };
+        let shell = Command::new("sh")
+            .arg(kb.join("bin/follow.sh"))
+            .arg("--source")
+            .arg(&src)
+            .arg(&a)
+            .arg("0.1.0")
+            .output()
+            .unwrap();
         assert_eq!(
-            String::from_utf8_lossy(&out.stderr),
-            format!("follow.sh: 0.1.0's generic {why} - refused\n")
+            String::from_utf8_lossy(&ours.stdout),
+            String::from_utf8_lossy(&shell.stdout),
+            "{name}"
         );
-        assert!(outside.is_file(), "nothing outside the repository removed");
-        assert_eq!(tree(&b), tree(&a), "nothing laid or removed");
+        assert_eq!(
+            String::from_utf8_lossy(&ours.stderr),
+            String::from_utf8_lossy(&shell.stderr),
+            "{name}"
+        );
+        assert_eq!(ours.status.code(), shell.status.code(), "{name}: how it ended");
+        assert_eq!(tree(&b), tree(&a), "{name}: the trees left");
+        untouched(&a, name);
     }
 }
 
-/// follow.sh 0.46.3 does not check the pin file's name (`#! pin = `), and writes it: rhizoid refuses one that
-/// leaves the repository, so this is not in the comparison either.
+/// follow.sh moves the pin with `sed -i`, a new file under the name: a pin that is also a file elsewhere (a hard
+/// link) leaves that one as it is, and a read-only pin moves, keeping its mode.
 #[test]
-fn a_pin_file_named_outside_the_repository_is_refused() {
-    let elsewhere = tempdir("elsewhere");
-    let victim = elsewhere.join("Cargo.toml");
-    let absolute = victim.display().to_string();
-    for (pin, why) in [
-        (absolute.as_str(), "an absolute path"),
-        ("../escaped.toml", "which climbs out of the repository"),
-    ] {
-        write(&elsewhere, &[("Cargo.toml", "version = \"9.9.9\"\n")]);
-        let generic: &'static str = Box::leak(format!("#! pin = {pin}\nq.sql\n").into_boxed_str());
-        let s = refusal("a pin outside", generic);
-        let (src, a, b) = build(&s);
-        let out = rhizoid(&src, &b, s.version);
-        assert_eq!(out.status.code(), Some(2), "{out:?}");
+fn the_pin_is_replaced_as_sed_does_never_written_through() {
+    use std::os::unix::fs::PermissionsExt;
+    let held =
+        Held { name: "a linked, read-only pin", generic: "q.sql\n", files: &[PIN], links: &[] };
+    let (src, a, b) = hold(&held);
+    let kb = std::env::var_os("RHIZOID_IDEALKB").map(PathBuf::from);
+    for repo in [&a, &b] {
+        let outside = repo.parent().unwrap().join("outside");
+        std::fs::hard_link(repo.join("idealkb.toml"), outside.join("linked")).unwrap();
+        let only_read = std::fs::Permissions::from_mode(0o444);
+        std::fs::set_permissions(repo.join("idealkb.toml"), only_read).unwrap();
+    }
+    let mode = |repo: &Path| {
+        std::fs::metadata(repo.join("idealkb.toml")).unwrap().permissions().mode() & 0o777
+    };
+    let ours = rhizoid(&src, &b, "0.1.0");
+    assert_eq!(ours.status.code(), Some(0), "{ours:?}");
+    let linked = |repo: &Path| {
+        std::fs::read_to_string(repo.parent().unwrap().join("outside/linked")).unwrap()
+    };
+    assert_eq!(linked(&b), PIN.1, "the file elsewhere");
+    assert_eq!(mode(&b), 0o444);
+    let Some(kb) = kb else { return };
+    let shell = Command::new("sh")
+        .arg(kb.join("bin/follow.sh"))
+        .arg("--source")
+        .arg(&src)
+        .arg(&a)
+        .arg("0.1.0")
+        .output()
+        .unwrap();
+    assert_eq!(shell.status.code(), Some(0), "{shell:?}");
+    assert_eq!(tree(&b), tree(&a));
+    assert_eq!((linked(&a), mode(&a)), (linked(&b), mode(&b)));
+}
+
+/// A pin that is there and cannot be read ends follow.sh at its `sed`, before anything is laid: it is not a pin that
+/// is not there, to be made anew.
+#[test]
+fn a_pin_that_cannot_be_read_stops_it_as_sed_does() {
+    use std::os::unix::fs::PermissionsExt;
+    let held = Held { name: "an unreadable pin", generic: "q.sql\n", files: &[PIN], links: &[] };
+    let (src, a, b) = hold(&held);
+    let mode = |repo: &Path, mode| {
+        let permissions = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(repo.join("idealkb.toml"), permissions).unwrap();
+    };
+    mode(&a, 0o000);
+    mode(&b, 0o000);
+    if std::fs::read(b.join("idealkb.toml")).is_ok() {
+        return; // root reads it all the same
+    }
+    let ours = rhizoid(&src, &b, "0.1.0");
+    assert_eq!(ours.status.code(), Some(2), "{ours:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&ours.stderr),
+        format!("sed: can't read {}: Permission denied\n", b.join("idealkb.toml").display())
+    );
+    assert!(!b.join("q.sql").exists(), "nothing laid");
+    if let Some(kb) = std::env::var_os("RHIZOID_IDEALKB").map(PathBuf::from) {
+        let shell = Command::new("sh")
+            .arg(kb.join("bin/follow.sh"))
+            .arg("--source")
+            .arg(&src)
+            .arg(&a)
+            .arg("0.1.0")
+            .output()
+            .unwrap();
+        assert_eq!(shell.status.code(), Some(2), "{shell:?}");
+        assert!(!a.join("q.sql").exists());
+    }
+    mode(&b, 0o644);
+    assert_eq!(std::fs::read_to_string(b.join("idealkb.toml")).unwrap(), PIN.1, "the pin kept");
+}
+
+/// A `.git` that is a file names the git folder (`gitdir: PATH`): that folder, inside the repository, is `.git` too.
+#[test]
+fn the_git_folder_a_git_file_names_is_refused_too() {
+    // git drops the line's end, a carriage return with it
+    for dot_git in ["gitdir: meta\n", "gitdir: meta\r\n"] {
+        let files: &'static [(&'static str, &'static str)] =
+            Box::leak(Box::new([PIN, (".git", dot_git), ("meta/config", "mine\n")]));
+        let held = Held { name: "a .git file", generic: "meta/config\n", files, links: &[] };
+        let (src, _, b) = hold(&held);
+        let before = tree(&b);
+        let out = rhizoid(&src, &b, "0.1.0");
+        assert_eq!(out.status.code(), Some(2), "{dot_git:?}: {out:?}");
         assert_eq!(
             String::from_utf8_lossy(&out.stderr),
-            format!("follow.sh: 0.1.0's generic names '{pin}', {why} - refused\n")
+            "follow.sh: 'meta/config' would be laid inside .git - refused\n"
         );
-        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "version = \"9.9.9\"\n");
-        assert!(!b.parent().unwrap().join("escaped.toml").exists(), "nothing made outside");
-        assert_eq!(tree(&b), tree(&a), "nothing laid");
+        assert_eq!(tree(&b), before, "nothing laid");
+    }
+}
+
+/// `.git` under another name - a follower whose `.git` is a link to its git folder - is `.git` all the same.
+#[test]
+fn the_git_folder_under_another_name_is_refused_too() {
+    let held = Held {
+        name: "a linked .git",
+        generic: "cfg/config\n",
+        files: &[PIN, ("gitdir/config", "mine\n")],
+        links: &[(".git", "gitdir"), ("cfg", ".git")],
+    };
+    let (src, _, b) = hold(&held);
+    let before = tree(&b);
+    let out = rhizoid(&src, &b, "0.1.0");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "follow.sh: 'cfg/config' would be laid inside .git - refused\n"
+    );
+    assert_eq!(tree(&b), before, "nothing laid");
+}
+
+/// A folder where a listed file goes, holding a link out under the file's name: follow.sh's `cp` goes into the
+/// folder and through the link; rhizoid's write fails on the folder.
+#[test]
+fn a_folder_where_a_file_goes_is_not_written_into() {
+    let held = Held {
+        name: "a folder where a file goes",
+        generic: "q.sql\n",
+        files: &[PIN],
+        links: &[("q.sql/new", "../../outside/victim")],
+    };
+    let (src, _, b) = hold(&held);
+    let out = rhizoid(&src, &b, "0.1.0");
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    untouched(&b, held.name);
+}
+
+/// What follow.sh 0.46.6 still lets through and rhizoid refuses, before anything is laid: not in the comparison.
+#[test]
+fn what_follow_sh_lets_through_a_symlink_is_refused() {
+    let held = |name, generic, links, f: &str, why: &str| {
+        (
+            Held { name, generic, files: &[PIN, (".git/config", "mine\n")], links },
+            format!("follow.sh: '{f}' {why} - refused\n"),
+        )
+    };
+    let cases = [
+        // the shell ends at mkdir with 1, after laying the files before it
+        held(
+            "a dangling folder",
+            "first.sql\nd/q.sql\n",
+            &[("d", "../outside/none")],
+            "d/q.sql",
+            "would be laid through a dangling symlink",
+        ),
+        // dangling until the file listed first makes `newdir`: then it leads out, and the shell writes there
+        held(
+            "a folder that leads out once laid into",
+            "newdir/a\nlink/b\n",
+            &[("link", "newdir/../../outside")],
+            "link/b",
+            "would be laid through a dangling symlink",
+        ),
+        held(
+            "a folder leading into .git",
+            "cfg/config\n",
+            &[("cfg", ".git")],
+            "cfg/config",
+            "would be laid inside .git",
+        ),
+        // the shell's `-L NAME/` follows the link, and `cp` copies into the folder it leads to
+        held("a name ending in a slash", "d/\n", &[("d", "../outside")], "d/", IS_A_LINK),
+        // the shell's check reads a removal starting with # as a comment, and removes it all the same
+        held(
+            "a removal that starts with #",
+            "q.sql\n#! remove = #d/victim\n",
+            &[("#d", "../outside")],
+            "#d/victim",
+            LAID_OUTSIDE,
+        ),
+    ];
+    for (h, complaint) in cases {
+        let (src, _, b) = hold(&h);
+        let before = tree(&b);
+        let out = rhizoid(&src, &b, "0.1.0");
+        let name = h.name;
+        assert_eq!(out.status.code(), Some(2), "{name}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), complaint, "{name}");
+        assert_eq!(tree(&b), before, "{name}: nothing laid or removed");
+        untouched(&b, name);
     }
 }
 

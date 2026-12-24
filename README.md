@@ -499,15 +499,19 @@ line naming the schema of that release (`#:schema https://raw.githubusercontent.
 idealkb.schema.json`, any other `#:schema` line taken out), as follow.sh does since idealkb 0.36. The shell's ways
 are kept too: texts compared
 without their trailing newlines, `generic` lines split on whitespace, and a listed file the release lacks ending it
-there with git's 128. A `generic` name, listed or removed, that is absolute or holds a `..` component is refused
-with follow.sh's words and 2 before anything is laid or removed, an own file's name too (as follow.sh does since
-idealkb 0.45.2); so is a `#! remove = ` line whose value is empty or holds a space - a removal names one path (since
-0.46.2).
+there with git's 128. A `generic` name, listed or removed, that is absolute, holds a `..` component or is inside
+`.git` is refused with follow.sh's words and 2 before anything is laid or removed, an own file's name too; so is a
+`#! remove = ` line whose value is empty or holds a space - a removal names one path - and such a pin file name
+(`#! pin = `) or folder served from (`#! from = `). Then each place is checked, the pin's and every listed and removed
+file's: one that is a symlink in the base, or under a folder that leads outside the repository through one, is refused
+the same way (all as follow.sh does since idealkb 0.46.6).
 
-Where it parts from the shell, on purpose: a last `#! remove = ` line without a newline is checked like any other
-(follow.sh's `read` drops it, so there it is not); a pin file name (`#! pin = `) that is absolute or holds `..` is
-refused the same way (follow.sh does not check it); a marker that is a regular expression to the shell (`#! marker = a.b`) is
-refused (rhizoid takes a plain word); a write that fails (a folder where a file goes) ends it with rhizoid's message
+Where it parts from the shell, on purpose. It refuses what follow.sh's check lets through: a folder symlink that
+leads nowhere (a file laid before it may make it lead outside), one that leads into `.git`, a path into the folder
+a `.git` link or `.git` file names, a folder where a listed file goes (follow.sh's `cp` goes into it, through a link there too;
+rhizoid's write fails, exit 2), a listed name ending in `/` whose folder is a symlink, a removal starting with `#`
+under a symlink, and an empty removal on a last line without a newline. A marker that is a regular expression to the
+shell (`#! marker = a.b`) is refused (rhizoid takes a plain word); a write that fails ends it with rhizoid's message
 and 2, not the shell's; bash's warning about a NUL byte in a compared file is not printed (the comparison, NULs
 dropped, is the same).
 
