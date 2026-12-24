@@ -1,6 +1,6 @@
 //! The place of each file follow writes or deletes, as follow.sh checks it since idealkb 0.46.6, before anything is
 //! laid: nothing leaves the repository through a symlink the follower already has. Its two complaints are the
-//! shell's; rhizoid also refuses what the shell's check lets through (tests/follow_agrees.rs names each).
+//! shell's; rhizoid also refuses what the shell's check let through (docs/slice.md names each).
 
 use crate::ports::PortError;
 use std::ffi::OsStr;

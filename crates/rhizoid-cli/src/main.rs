@@ -20,7 +20,7 @@ use std::process::ExitCode;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAN_DATE: &str = "2026-11-23";
-const ABOUT: &str = "Fork, own and sync git dependencies, report every edge of a repository graph (rhizoid status) and whether this version can read it (rhizoid check), merge a named list of branches onto a base into a tag (rhizoid assemble), draft the next series version of a branch for its upstream (rhizoid send-back), keep every pin in one place (rhizoid bump), and lay a slice as idealkb's follow.sh does (rhizoid follow)";
+const ABOUT: &str = "Fork, own and sync git dependencies, report every edge of a repository graph (rhizoid status) and whether this version can read it (rhizoid check), merge a named list of branches onto a base into a tag (rhizoid assemble), draft the next series version of a branch for its upstream (rhizoid send-back), keep every pin in one place (rhizoid bump), and lay a release of a source's slice into a base (rhizoid follow)";
 
 const COMMANDS: &[generate::Command<'static>] = &[
     generate::Command { name: "add", summary: "Fork a repository on GitHub and take it as a cutting (plan; now does it)" },
@@ -50,7 +50,7 @@ const COMMANDS: &[generate::Command<'static>] = &[
     },
     generate::Command {
         name: "follow",
-        summary: "Lay a release of a source into a base, as ideal-knowledge-base's follow.sh does",
+        summary: "Lay a release of a source's slice into a base",
     },
     generate::Command { name: "completions", summary: "Shell completions for rhizoid" },
     generate::Command { name: "man", summary: "The manual page, in roff" },

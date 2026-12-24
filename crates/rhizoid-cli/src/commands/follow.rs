@@ -1,6 +1,5 @@
-//! `rhizoid follow --source DIR BASE VERSION` - lay release vVERSION of a source into a base, exactly as
-//! ideal-knowledge-base's bin/follow.sh does: what it prints, the files it writes and how it ends (0, 3 when the
-//! base had changed a generic file, 2 when it could not run).
+//! `rhizoid follow --source DIR BASE VERSION` - lay release vVERSION of a source into a base (docs/slice.md): what
+//! it prints, the files it writes and how it ends.
 
 use crate::git_cli::{GitCli, Programs};
 use std::path::{Component, Path, PathBuf};

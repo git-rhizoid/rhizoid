@@ -11,7 +11,7 @@
 //!   rhizoid assemble --done TAG [--repo DIR] [--force]  end a tag's worktree
 //!   rhizoid send-back BRANCH --onto REF --out DIR [--config FILE] [--tested SHA] [--fork ID] [--repo DIR] [--json]
 //!   rhizoid bump [now] [--graph FILE] [--root DIR] [--only REPO] [--fetch] [--push] [--pr] [--land] [--json]   every pin in one place; now bumps
-//!   rhizoid follow --source DIR BASE VERSION    lay a release of a source into a base, as idealkb's follow.sh does
+//!   rhizoid follow --source DIR BASE VERSION    lay a release of a source's slice into a base
 //!   rhizoid use-worktree MODULE DIR [--repo DIR] [--graph FILE]   build a consumer against a cutting's worktree: a local Cargo [patch], never committed
 //!   rhizoid use-tag MODULE [--repo DIR]   take that override out: the consumer builds against its pinned tag again
 //!   rhizoid completions SHELL | man | --version | --help

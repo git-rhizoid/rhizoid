@@ -2,7 +2,7 @@ name: CI
 
 # The checks are declared once, in the Makefile's land-check (one-research's backlog item checks-declared-once): land's
 # local route runs it on the merged tree before main moves, and this workflow runs the same target on GitHub - never a
-# second list here. mold, Rust 1.75.0 (the MSRV build) and the pinned idealkb are fetched by the Makefile itself.
+# second list here. mold and Rust 1.75.0 (the MSRV build) are fetched by the Makefile itself.
 on:
   push:
     branches: [main]

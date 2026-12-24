@@ -1,7 +1,7 @@
-//! `follow`: lay a release of a source into a base, exactly as ideal-knowledge-base's `bin/follow.sh` does - the
-//! files its `generic` list names, as that release has them; the part of a file between the marker lines; the
-//! base's own files left as they are; the pin moved. What it prints and the files it writes are the shell's, byte
-//! for byte (rhizoid's tests/follow_agrees.rs runs both and compares), so it can stand in for it.
+//! `follow`: lay a release of a source into a base, the slice format docs/slice.md specifies - the files its
+//! `generic` list names, as that release has them; the part of a file between the marker lines; the base's own files
+//! left as they are; the pin moved. What it prints and the files it writes are those ideal-knowledge-base's
+//! `bin/follow.sh` 0.46.6 did, byte for byte, except where rhizoid is stricter (rhizoid-cli's tests/follow/).
 //!
 //! The shell's ways are kept where they show: a comparison of two texts ignores their trailing newlines (a shell
 //! command substitution drops them); `generic` lines

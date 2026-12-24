@@ -9,7 +9,7 @@ for the design log and current status.
 **Status: `rhizoid status`, `assemble`, `send-back`, `bump`, `follow` and the cutting verbs work** - status is the first step of the follow tool for every edge a
 repository has (a slice, a tool pin, a fork, an integration); assemble merges a named list of branches onto a base into
 a tag, in any repository; send-back drafts the next series version of a branch for its upstream; bump lists every pin in one place and bumps
-tool pins on branches; follow lays a slice as idealkb's follow.sh does; `add`, `import`, `update`, `refresh` and `remove`
+tool pins on branches; follow lays a slice (docs/slice.md); `add`, `import`, `update`, `refresh` and `remove`
 take and keep cuttings, recorded in the graph. The rest of the repo is
 the devenv and CI/release scaffolding (from [rustnix](https://github.com/grenudi/rustnix)).
 
@@ -516,40 +516,12 @@ Cargo tag to the new cut.
 rhizoid follow --source DIR BASE VERSION
 ```
 
-Lays release `vVERSION` of a source (a clone at `--source`) into a base, exactly as ideal-knowledge-base's
-`bin/follow.sh` does - the same lines printed, the same files written, the same exit (0; 3 when the base had changed
-a generic file, the diff the signal to send it upstream; 2 when it could not run). BASE is a repository root: its pin
-file is there, and its files are laid in the base folder its root `tad.toml` names (`base = "knowledge-base"`; the
-root when it names none; a folder outside the repository or not there refused, as `bin/base-dir.sh` says): the files the source's `generic`
-list names, as that release has them (`#! from = DIR/` serves them from a folder, laid at the base's root); the part
-of a file between its `MARKER:begin` and `MARKER:end` lines (`#! marker =`, default `idealkb`); the files the pin
-names as `own` left as they are, with `diff -u` of what the release changed in them; the pin file (`#! pin =`, default
-`idealkb.toml`) moved to the release, its `source` kept, or made - and, when the source has an `origin`, its first
-line naming the schema of that release (`#:schema https://raw.githubusercontent.com/OWNER/REPO/vVERSION/schema/
-idealkb.schema.json`, any other `#:schema` line taken out), as follow.sh does since idealkb 0.36. The shell's ways
-are kept too: texts compared
-without their trailing newlines, `generic` lines split on whitespace, and a listed file the release lacks ending it
-there with git's 128. A `generic` name, listed or removed, that is absolute, holds a `..` component or is inside
-`.git` is refused with follow.sh's words and 2 before anything is laid or removed, an own file's name too; so is a
-`#! remove = ` line whose value is empty or holds a space - a removal names one path - and such a pin file name
-(`#! pin = `) or folder served from (`#! from = `). Then each place is checked, the pin's and every listed and removed
-file's: one that is a symlink in the base, or under a folder that leads outside the repository through one, is refused
-the same way (all as follow.sh does since idealkb 0.46.6).
-
-Where it parts from the shell, on purpose. It refuses what follow.sh's check lets through: a folder symlink that
-leads nowhere (a file laid before it may make it lead outside), one that leads into `.git`, a path into the folder
-a `.git` link or `.git` file names, a folder where a listed file goes (follow.sh's `cp` goes into it, through a link there too;
-rhizoid's write fails, exit 2), a listed name ending in `/` whose folder is a symlink, a removal starting with `#`
-under a symlink, and an empty removal on a last line without a newline. A marker that is a regular expression to the
-shell (`#! marker = a.b`) is refused (rhizoid takes a plain word); a write that fails ends it with rhizoid's message
-and 2, not the shell's; bash's warning about a NUL byte in a compared file is not printed (the comparison, NULs
-dropped, is the same).
-
-`crates/rhizoid-cli/tests/follow_agrees.rs` proves it against the shell: with `RHIZOID_IDEALKB=DIR` (a clone of
-ideal-knowledge-base) it lays each scenario with `follow.sh` and with `rhizoid follow` and compares what each said,
-how each ended and the trees they left, byte for byte, then runs idealkb's own `bin/test-follow.sh` with its
-`follow.sh` handing over to rhizoid. `check-one-owner.sh`, `slice-changed.sh` and `followers-answer.sh` stay
-idealkb's; the last calls `follow.sh`, so it keeps working whichever lays the files.
+Lays release `vVERSION` of a source (a clone at `--source`) into a base repository: the files the source's `generic`
+list names, the marked part of a file, the pin file moved to the release, the base's `own` files left as they are.
+It ends 0, 3 when the base had changed a generic file (send it upstream), 2 when it could not run or refused, 1 when
+the pin did not move, 128 when a listed file is not in the release. [`docs/slice.md`](docs/slice.md) specifies the
+slice format - every line of `generic`, every refusal, what is printed - and names the test that proves each rule.
+ideal-knowledge-base is one user: its `bin/follow.sh` hands over to a pinned rhizoid.
 
 ## Cuttings: add, import, update, refresh, remove
 
