@@ -1,0 +1,124 @@
+{
+  "$schema": "../../../../schema/rhizoid.edges.schema.json",
+  "rhizoid": "0.0.0",
+  "edges": [
+    {
+      "kind": "slice",
+      "name": "acme/base",
+      "source": "acme/base",
+      "followers": ["acme/app"],
+      "pin": { "file": "base.toml" },
+      "moved_by": "rhizoid-bump",
+      "tag_prefix": "v",
+      "marker": "base",
+      "part_file": "tables.toml",
+      "items": "data/upstream_items.json",
+      "own_key": "own",
+      "why_key": "why",
+      "gate": ["make", "check"]
+    },
+    {
+      "kind": "layer",
+      "name": "layer",
+      "source": "acme/docs",
+      "followers": ["acme/app"],
+      "pin": { "file": "layer.toml" },
+      "default_source": "acme/template",
+      "owner": "acme/docs",
+      "part": "layer/tables.toml",
+      "marker": "layer",
+      "tag_prefix": "v",
+      "file": "tables.toml"
+    },
+    {
+      "kind": "tool",
+      "name": "lib",
+      "source": "acme/lib",
+      "followers": ["acme/app", "acme/other"],
+      "pin": { "file": "Cargo.toml", "key": "patch.\"https://github.com/acme/lib\".lib.tag" },
+      "moved_by": "rhizoid-bump",
+      "tag_prefix": "lib-v",
+      "value": "lib-v{version}",
+      "rev_key": "tools.lib.rev",
+      "tag_suffix": "-cut.N",
+      "gate": ["cargo", "check"],
+      "also": ["Cargo.lock"],
+      "listed_in": { "repo": "acme/lib", "file": "consumers" },
+      "copies": [{ "file": "parts/*.toml", "line": "#:schema v{version}" }],
+      "sha256": [
+        { "key": "tools.lib.sha256", "asset": "lib.tar.gz" },
+        { "line": "SUM={sha256}", "path": "bin/lib.sh" }
+      ]
+    },
+    {
+      "kind": "tool",
+      "name": "tad",
+      "source": "acme/tad",
+      "followers": ["acme/app"],
+      "pin": { "file": "bin/install.sh", "line": "version=\"{version}\"" },
+      "moved_by": "by-hand",
+      "tag_prefix": "tad-v",
+      "also": [],
+      "copies": [],
+      "sha256": []
+    },
+    {
+      "kind": "fork",
+      "name": "acme/linux",
+      "source": "https://git.example.org/linux",
+      "followers": ["acme/linux"],
+      "fork": "acme/linux",
+      "branch": "main",
+      "upstream": "https://git.example.org/linux",
+      "upstream_branch": "master",
+      "patches": "integration",
+      "cut_tags": "v",
+      "tracks": "torvalds/linux",
+      "added": "import"
+    },
+    {
+      "kind": "fork",
+      "name": "acme/lib",
+      "source": "up/lib",
+      "followers": ["acme/lib"],
+      "fork": "acme/lib",
+      "upstream": "up/lib",
+      "patches": "rhizoid/patch",
+      "added": "add"
+    },
+    {
+      "kind": "integration",
+      "name": "acme/linux",
+      "source": "torvalds/linux",
+      "followers": ["acme/linux"],
+      "repo": "acme/linux",
+      "release_prefix": "v",
+      "scheme": { "branches": ["main", "topic/ITEM"], "tags": ["archive/NAME"] },
+      "topics": ["topic/ITEM"],
+      "assembled": "int/NAME/LIST/BASE/N",
+      "releases": "torvalds/linux"
+    },
+    {
+      "kind": "pins",
+      "name": "tools",
+      "followers": ["acme/app"],
+      "pin": { "file": "lab.toml" },
+      "table": "tools",
+      "git_only": true,
+      "unpinned": { "land": "pins a git rev" }
+    },
+    {
+      "kind": "reference",
+      "name": "android-walleye",
+      "source": "https://android.example.org/kernel",
+      "followers": ["acme/linux"],
+      "repo": "acme/linux",
+      "url": "https://android.example.org/kernel",
+      "ref": "android-wahoo-4.4",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "tag": "reference/android-walleye/b1",
+      "why": "what the vendor shipped",
+      "depth": 1
+    }
+  ]
+}

@@ -462,7 +462,7 @@ struct RawChecksum {
 }
 
 /// A sum is written in one place and is of one thing.
-fn one_place_one_origin(schema: &mut schemars::Schema) {
+pub(crate) fn one_place_one_origin(schema: &mut schemars::Schema) {
     schema.insert(
         "allOf".to_string(),
         serde_json::json!([
@@ -676,7 +676,7 @@ pub struct Tool {
 }
 
 /// A pin is read one way: by `key` or by `line`, never both nor neither.
-fn one_way_read(schema: &mut schemars::Schema) {
+pub(crate) fn one_way_read(schema: &mut schemars::Schema) {
     schema.insert(
         "oneOf".to_string(),
         serde_json::json!([{ "required": ["key"] }, { "required": ["line"] }]),

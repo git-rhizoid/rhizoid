@@ -6,7 +6,8 @@
 //!   rhizoid import FORK [now] [--upstream REMOTE] [--upstream-branch B] [--tracked-ref REF] [--patches ...]
 //!   rhizoid update MODULE [now]       rhizoid refresh       rhizoid remove MODULE [now]     (cuttings, in the graph)
 //!   rhizoid status [--graph FILE] [--root DIR] [--fetch] [--json]   every edge of a repository graph, read-only
-//!   rhizoid check [--graph FILE]      whether this version can read the graph: parsed and checked, no clones, no network
+//!   rhizoid check [--graph FILE] [--json]   whether this version can read the graph: parsed and checked, no clones,
+//!                                     no network; --json prints every edge
 //!   rhizoid assemble LIST [--lists FILE] [--repo DIR] [--worktree DIR] [--reproduces COMMIT] [--graph FILE] [--fetch] [--json]
 //!   rhizoid assemble --done TAG [--repo DIR] [--force]  end a tag's worktree
 //!   rhizoid send-back BRANCH --onto REF --out DIR [--config FILE] [--tested SHA] [--fork ID] [--repo DIR] [--json]
@@ -195,9 +196,9 @@ contract! {
         key: "json",
         ty: Type::Bool,
         default: Some(false),
-        subcommands: &[Command::Status, Command::Assemble, Command::SendBack, Command::Bump, Command::Add, Command::Import, Command::Update, Command::Refresh, Command::Remove],
+        subcommands: &[Command::Status, Command::Check, Command::Assemble, Command::SendBack, Command::Bump, Command::Add, Command::Import, Command::Update, Command::Refresh, Command::Remove],
         arg: Some(Arg::long("json")),
-        summary: "Print the report as JSON (status: the findings; assemble: the recipe and the outcome; send-back: the series).",
+        summary: "Print the report as JSON (status: the findings; check: every edge of the graph, schema/rhizoid.edges.schema.json; assemble: the recipe and the outcome; send-back: the series).",
         ..Input::EMPTY
     };
 

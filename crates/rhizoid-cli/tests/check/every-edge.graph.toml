@@ -1,0 +1,91 @@
+#:schema ../../../../schema/rhizoid.graph.schema.json
+# One edge of each kind (and a tool read by line), each optional field given once: what `check --json` prints of it
+# is every-edge.edges.json.
+
+[clones]
+"acme/app" = "app"
+
+[[slice]]
+source = "acme/base"
+pin = "base.toml"
+marker = "base"
+gate = ["make", "check"]
+followers = ["acme/app"]
+
+[[layer]]
+pin = "layer.toml"
+default_source = "acme/template"
+owner = "acme/docs"
+part = "layer/tables.toml"
+marker = "layer"
+followers = ["acme/app"]
+
+[[tool]]
+name = "lib"
+source = "acme/lib"
+tag_prefix = "lib-v"
+pin = "Cargo.toml"
+key = 'patch."https://github.com/acme/lib".lib.tag'
+value = "lib-v{version}"
+rev_key = "tools.lib.rev"
+tag_suffix = "-cut.N"
+gate = ["cargo", "check"]
+also = ["Cargo.lock"]
+listed_in = { repo = "acme/lib", file = "consumers" }
+copies = [{ file = "parts/*.toml", line = "#:schema v{version}" }]
+sha256 = [
+  { key = "tools.lib.sha256", asset = "lib.tar.gz" },
+  { line = "SUM={sha256}", path = "bin/lib.sh" },
+]
+followers = ["acme/app", "acme/other"]
+
+[[tool]]
+name = "tad"
+source = "acme/tad"
+tag_prefix = "tad-v"
+pin = "bin/install.sh"
+line = 'version="{version}"'
+moved_by = "by-hand"
+followers = ["acme/app"]
+
+[[fork]]
+fork = "acme/linux"
+branch = "main"
+upstream = "https://git.example.org/linux"
+upstream_branch = "master"
+patches = "integration"
+cut_tags = "v"
+tracks = "torvalds/linux"
+added = "import"
+
+[[fork]]
+fork = "acme/lib"
+upstream = "up/lib"
+added = "add"
+
+[[integration]]
+repo = "acme/linux"
+topics = ["topic/ITEM"]
+assembled = "int/NAME/LIST/BASE/N"
+releases = "torvalds/linux"
+
+[integration.scheme]
+branches = ["main", "topic/ITEM"]
+tags = ["archive/NAME"]
+
+[[pins]]
+follower = "acme/app"
+file = "lab.toml"
+table = "tools"
+git_only = true
+unpinned = { land = "pins a git rev" }
+
+[[reference]]
+repo = "acme/linux"
+name = "android-walleye"
+url = "https://android.example.org/kernel"
+ref = "android-wahoo-4.4"
+commit = "0123456789abcdef0123456789abcdef01234567"
+tag = "reference/android-walleye/b1"
+why = "what the vendor shipped"
+depth = 1

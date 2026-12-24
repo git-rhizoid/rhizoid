@@ -38,7 +38,7 @@ impl PatchSide {
         }
     }
 
-    fn word(&self) -> &str {
+    pub(crate) fn word(&self) -> &str {
         match self {
             PatchSide::Branch(b) => b,
             PatchSide::Integration => "integration",

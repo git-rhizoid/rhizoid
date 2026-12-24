@@ -16,7 +16,7 @@ the devenv and CI/release scaffolding (from [rustnix](https://github.com/grenudi
 ## rhizoid check
 
 ```
-rhizoid check [--graph FILE]
+rhizoid check [--graph FILE] [--json]
 ```
 
 Whether this rhizoid can read a graph file: every edge parsed and checked as status and bump read it (`moved_by`,
@@ -24,6 +24,60 @@ Whether this rhizoid can read a graph file: every edge parsed and checked as sta
 of each kind the graph holds; it ends 2 when this version cannot read it, naming a field it does not know. Unknown
 fields are refused, never ignored: an old rhizoid that skipped one could move a pin it does not own. A follower's CI
 runs it with the rhizoid version its host pins (`lab.toml`), so a graph never lands ahead of the host.
+
+### The edges, for another program
+
+`rhizoid check --json` prints every edge the graph states, so a program that wants to know who follows what never
+reads `rhizoid.graph.toml` itself, whose form is rhizoid's. It takes the graph alone - no clone, no network - so it
+says where a pin is written and what moves it, never what the pin holds today (that is `status --json`). A graph it
+cannot read ends 2 with nothing on stdout.
+
+```
+$ rhizoid check --graph rhizoid.graph.toml --json
+{
+  "$schema": "https://raw.githubusercontent.com/git-rhizoid/rhizoid/vX.Y.Z/schema/rhizoid.edges.schema.json",
+  "rhizoid": "X.Y.Z",
+  "edges": [
+    {
+      "kind": "tool",
+      "name": "lpoco",
+      "source": "linux-phone-oco/lab-tools",
+      "followers": ["grenudi/lab-machine"],
+      "pin": { "file": "lab.toml", "key": "tools.lpoco" },
+      "moved_by": "rhizoid-bump",
+      "tag_prefix": "lpoco-v",
+      "also": [],
+      "copies": [],
+      "sha256": []
+    }
+  ]
+}
+```
+
+The output's schema is [`schema/rhizoid.edges.schema.json`](schema/rhizoid.edges.schema.json), generated from the
+types that print it and named in `$schema` at the release's tag. `kind` is the graph's table: `slice`, `layer`,
+`tool`, `fork`, `integration`, `pins`, `reference`. Every edge has `kind`, `name` and `followers`, and by its kind:
+
+| kind | `name` | `source` | `followers` | `pin` | `moved_by` |
+|---|---|---|---|---|---|
+| `slice` | its source | the source | the followers | `file` | yes |
+| `layer` | its marker | `owner` (what a follower does pin is in its pin file) | the followers | `file` | - |
+| `tool` | its name | the source | the followers | `file`, and `key` or `line` | yes |
+| `fork` | the fork | `upstream` | the fork | - | - |
+| `integration` | the repository | `releases`, when given | the repository | - | - |
+| `pins` | the table | - | the repository | `file` | - |
+| `reference` | its name | `url` | the clone's repository | - | - |
+
+The other fields are the graph's, under its names (`rev_key`, `copies`, `sha256`, ...). A field left to its default is
+printed with the default (a cutting that names no patch branch says `rhizoid/patch`); an optional one not given is left
+out, `gate`, `listed_in` and `scheme` among them; `also`, `copies`, `sha256`, `topics` and `unpinned` are always there.
+`pin.key` is a TOML dotted key (a part that is not bare is quoted), `pin.line` the whole line with `{version}` in it.
+A `name` is not unique (two followers' tables of pins may both be `tools`), so key on the followers too. A tool's
+`moved_by` job moves only the followers on its `listed_in` list, when it has one; which they are is not in the graph.
+
+A later release may add fields and kinds, so a reader skips what it does not know, and validates an output only against
+the schema that output's `$schema` names. Renaming or removing a field or kind is a breaking change, said as such in
+the changelog.
 
 ## rhizoid status
 

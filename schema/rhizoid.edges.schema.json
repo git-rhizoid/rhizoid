@@ -1,0 +1,764 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "rhizoid check --json",
+  "description": "What `rhizoid check --json` prints: every edge of one graph.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "This output's schema, at the tag of the release that printed it: always printed. Not required by the schema,\nas a data file's line naming its schema never is.",
+      "type": "string",
+      "default": ""
+    },
+    "edges": {
+      "description": "The edges: slices, layers, tools, forks, integrations, pin tables, references, each kind in the graph's order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Edge"
+      }
+    },
+    "rhizoid": {
+      "description": "The version of the rhizoid that read the graph.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "rhizoid",
+    "edges"
+  ],
+  "definitions": {
+    "Copy": {
+      "description": "Lines of a follower that name the release its pin does.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The git glob of the files.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The whole line, `{version}` where the release is.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line"
+      ]
+    },
+    "Edge": {
+      "description": "One edge of the graph, said by its `kind`: the name of the graph's table (`[[tool]]` is `tool`). A field the graph\nleaves to its default is printed with that default; an optional one it does not give is left out (`gate`,\n`listed_in` and `scheme` too); `also`, `copies`, `sha256`, `topics` and `unpinned` are always there, empty when the\ngraph gives none. A `name` is not unique: two followers' tables of pins may both be `tools`.",
+      "oneOf": [
+        {
+          "description": "Files a source gives to its followers by a pin file.",
+          "type": "object",
+          "properties": {
+            "followers": {
+              "description": "The repositories that follow.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "gate": {
+              "description": "The command a bump must pass.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "items": {
+              "description": "The follower's file of upstream items.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "slice"
+            },
+            "marker": {
+              "description": "The word around the source's part of `part_file`.",
+              "type": "string"
+            },
+            "moved_by": {
+              "description": "The one job that moves its pins.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The source: a slice has no name of its own.",
+              "type": "string"
+            },
+            "own_key": {
+              "description": "The pin file's list of the follower's own files.",
+              "type": "string"
+            },
+            "part_file": {
+              "description": "The file that holds a marked part.",
+              "type": "string"
+            },
+            "pin": {
+              "description": "The followers' pin file.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/PinPlace"
+                }
+              ]
+            },
+            "source": {
+              "description": "The repository that gives.",
+              "type": "string"
+            },
+            "tag_prefix": {
+              "description": "What a release tag of the source starts with.",
+              "type": "string"
+            },
+            "why_key": {
+              "description": "The pin file's table of why each own file is kept.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "source",
+            "followers",
+            "pin",
+            "moved_by",
+            "tag_prefix",
+            "marker",
+            "part_file",
+            "items",
+            "own_key",
+            "why_key"
+          ]
+        },
+        {
+          "description": "A device layer: a source pinned by a release, whose contract has one reader. The graph names no mover for it.",
+          "type": "object",
+          "properties": {
+            "default_source": {
+              "description": "The source when a follower's pin names none.",
+              "type": "string"
+            },
+            "file": {
+              "description": "The follower's file that carries the part.",
+              "type": "string"
+            },
+            "followers": {
+              "description": "The repositories that follow.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "layer"
+            },
+            "marker": {
+              "description": "The marker around the part.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The layer's marker: a layer has no name of its own.",
+              "type": "string"
+            },
+            "owner": {
+              "description": "The repository that gives the layer and reads its contract.",
+              "type": "string"
+            },
+            "part": {
+              "description": "The owner's file that holds the layer's part.",
+              "type": "string"
+            },
+            "pin": {
+              "description": "The followers' pin file.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/PinPlace"
+                }
+              ]
+            },
+            "source": {
+              "description": "The repository that gives the layer (`owner`): where a follower should pin it. What a follower does pin is\nin its own pin file, `default_source` when that names none.",
+              "type": "string"
+            },
+            "tag_prefix": {
+              "description": "What a release tag of the owner starts with.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "source",
+            "followers",
+            "pin",
+            "default_source",
+            "owner",
+            "part",
+            "marker",
+            "tag_prefix",
+            "file"
+          ]
+        },
+        {
+          "description": "A tool pinned at a release of its source.",
+          "type": "object",
+          "properties": {
+            "also": {
+              "description": "Files the gate may change, committed with the pin.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "copies": {
+              "description": "Other lines of a follower that name the release.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Copy"
+              }
+            },
+            "followers": {
+              "description": "The repositories that pin it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "gate": {
+              "description": "The command a bump must pass.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "tool"
+            },
+            "listed_in": {
+              "description": "The list of the repositories whose pin a job moves.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/ListedIn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "moved_by": {
+              "description": "The one job that moves its pins; with `listed_in`, only those of the followers on that list.",
+              "type": "string"
+            },
+            "name": {
+              "description": "The tool's name.",
+              "type": "string"
+            },
+            "pin": {
+              "description": "The followers' pin file, and the key or line that holds the version.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/KeyedPin"
+                }
+              ]
+            },
+            "rev_key": {
+              "description": "The key of the same file that holds the release's commit.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "description": "The sha256 sums the pin file holds beside the version.",
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/Sum"
+              }
+            },
+            "source": {
+              "description": "The repository whose tags are its releases.",
+              "type": "string"
+            },
+            "tag_prefix": {
+              "description": "What a release tag starts with.",
+              "type": "string"
+            },
+            "tag_suffix": {
+              "description": "A cutting's releases: this suffix after the release, with its number at `N`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value": {
+              "description": "What `pin.key` holds, `{version}` where the version is (left out: the version alone).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "source",
+            "followers",
+            "pin",
+            "moved_by",
+            "tag_prefix",
+            "also",
+            "copies",
+            "sha256"
+          ]
+        },
+        {
+          "description": "A fork whose tracking branch should be its upstream's head. The graph names no pin and no mover for it.",
+          "type": "object",
+          "properties": {
+            "added": {
+              "description": "How a cutting came to rhizoid: `add` or `import`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "branch": {
+              "description": "The fork's tracking branch (left out: its HEAD).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cut_tags": {
+              "description": "The prefix of the upstream's release tags a cutting cuts its own releases from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "followers": {
+              "description": "The fork itself.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "fork": {
+              "description": "The fork: `owner/repo`, a URL or a path.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "fork"
+            },
+            "name": {
+              "description": "The fork, as the graph writes it.",
+              "type": "string"
+            },
+            "patches": {
+              "description": "A cutting's changes: a branch, or `integration`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "The upstream it follows.",
+              "type": "string"
+            },
+            "tracks": {
+              "description": "Whose releases an integration cutting's topics are on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "upstream": {
+              "description": "Where it came from.",
+              "type": "string"
+            },
+            "upstream_branch": {
+              "description": "The upstream's branch (left out: its HEAD).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "source",
+            "followers",
+            "fork",
+            "upstream"
+          ]
+        },
+        {
+          "description": "A repository whose branches are assembled into tags.",
+          "type": "object",
+          "properties": {
+            "assembled": {
+              "description": "The name of the tags assemble makes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "followers": {
+              "description": "The repository itself.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "integration"
+            },
+            "name": {
+              "description": "The repository.",
+              "type": "string"
+            },
+            "release_prefix": {
+              "description": "What an upstream release tag starts with.",
+              "type": "string"
+            },
+            "releases": {
+              "description": "Where releases come from.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "repo": {
+              "description": "The repository.",
+              "type": "string"
+            },
+            "scheme": {
+              "description": "The names its branches and tags may have.",
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/Names"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "description": "Where its releases come from (left out: the graph says none).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "topics": {
+              "description": "The branches its lists merge.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "followers",
+            "repo",
+            "release_prefix",
+            "topics"
+          ]
+        },
+        {
+          "description": "A table of pins the graph covers whole: every key a `tool` edge's, or named unpinned with why.",
+          "type": "object",
+          "properties": {
+            "followers": {
+              "description": "The repository whose table it is.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "git_only": {
+              "description": "Only the entries that name a `git` source count.",
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "const": "pins"
+            },
+            "name": {
+              "description": "The table's dotted path.",
+              "type": "string"
+            },
+            "pin": {
+              "description": "The file that holds the table.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/PinPlace"
+                }
+              ]
+            },
+            "table": {
+              "description": "The table's dotted path in it.",
+              "type": "string"
+            },
+            "unpinned": {
+              "description": "The keys that are not pinned, each with why.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "followers",
+            "pin",
+            "table",
+            "git_only",
+            "unpinned"
+          ]
+        },
+        {
+          "description": "A source kept as it was at a build, by an exact commit under a local tag. Nothing moves it.",
+          "type": "object",
+          "properties": {
+            "commit": {
+              "description": "The exact commit.",
+              "type": "string"
+            },
+            "depth": {
+              "description": "How many commits of history are fetched (left out: all).",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "followers": {
+              "description": "The repository whose clone keeps it.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "reference"
+            },
+            "name": {
+              "description": "What it is.",
+              "type": "string"
+            },
+            "ref": {
+              "description": "The upstream tag or branch at the build.",
+              "type": "string"
+            },
+            "repo": {
+              "description": "The clone it lives in.",
+              "type": "string"
+            },
+            "source": {
+              "description": "Where it comes from.",
+              "type": "string"
+            },
+            "tag": {
+              "description": "The local tag that holds it.",
+              "type": "string"
+            },
+            "url": {
+              "description": "Where it comes from.",
+              "type": "string"
+            },
+            "why": {
+              "description": "Why it is kept.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "source",
+            "followers",
+            "repo",
+            "url",
+            "ref",
+            "commit",
+            "tag",
+            "why"
+          ]
+        }
+      ]
+    },
+    "KeyedPin": {
+      "description": "Where a tool's version is written in a follower: the file, and one of `key` and `line`.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The file, from the follower's root.",
+          "type": "string"
+        },
+        "key": {
+          "description": "The TOML dotted key that holds it, a part quoted where TOML needs it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The whole line that holds it, `{version}` (a sum: `{sha256}`) where the value is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "key"
+          ]
+        },
+        {
+          "required": [
+            "line"
+          ]
+        }
+      ],
+      "required": [
+        "file"
+      ]
+    },
+    "ListedIn": {
+      "description": "A list of repositories in a file of a repository.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The file, one repository name per line.",
+          "type": "string"
+        },
+        "repo": {
+          "description": "The repository that holds the list.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "file"
+      ]
+    },
+    "Names": {
+      "description": "The names a repository's branches and tags may have, beside its release tags.",
+      "type": "object",
+      "properties": {
+        "branches": {
+          "description": "The branch names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags": {
+          "description": "The tag names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "branches",
+        "tags"
+      ]
+    },
+    "PinPlace": {
+      "description": "The file of a follower that holds a pin, where the kind says how it is read.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The file, from the follower's root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file"
+      ]
+    },
+    "Sum": {
+      "description": "One sha256 a pin file holds: where (`key` or `line`), and what of the release it is of (`asset` or `path`).",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "description": "The release's asset it is of.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The TOML dotted key of the pin file that holds it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The line of the pin file that holds it, `{sha256}` where it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The source's file it is of, at the release's tag.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "key"
+              ]
+            },
+            {
+              "required": [
+                "line"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "asset"
+              ]
+            },
+            {
+              "required": [
+                "path"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -34,7 +34,7 @@ const COMMANDS: &[generate::Command<'static>] = &[
     },
     generate::Command {
         name: "check",
-        summary: "Whether this rhizoid can read the graph: every edge parsed and checked, no clones, no network",
+        summary: "Whether this rhizoid can read the graph: every edge parsed and checked, no clones, no network; --json prints the edges",
     },
     generate::Command {
         name: "assemble",
@@ -95,7 +95,7 @@ enum Request {
     Version,
     Cutting(commands::cutting::Ask),
     Status(Ask),
-    Check { graph: PathBuf },
+    Check { graph: PathBuf, json: bool },
     Assemble(commands::assemble::Ask),
     AssembleDone { tag: String, repo: PathBuf, force: bool },
     SendBack(commands::send_back::Ask),
@@ -179,6 +179,7 @@ fn request(r: &Resolution) -> Result<Request, String> {
                 Some(g) => g.into(),
                 None => current_dir()?.join(commands::status::GRAPH_FILE),
             },
+            json: Contract::JSON.get_from(r).unwrap_or(false),
         },
         Command::Assemble if Contract::DONE.get_from(r).is_some_and(|t| !t.is_empty()) => {
             Request::AssembleDone {
@@ -353,7 +354,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Ok(Request::Check { graph }) => match commands::check::run(&graph, VERSION) {
+        Ok(Request::Check { graph, json }) => match commands::check::run(&graph, VERSION, json) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("rhizoid: {e}");

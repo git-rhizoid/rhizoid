@@ -4,6 +4,7 @@
 
 pub mod assemble;
 pub mod cutting;
+pub mod edges;
 pub mod finding;
 pub mod follow;
 pub mod graph;
