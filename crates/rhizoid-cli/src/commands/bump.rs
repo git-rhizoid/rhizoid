@@ -59,8 +59,8 @@ struct Row {
     /// The open pull request a held pin waits in, when this run opened none.
     #[serde(skip_serializing_if = "Option::is_none")]
     held_pr: Option<String>,
-    /// Refused because a checkout of the follower builds against a worktree of the source: a standing reason
-    /// status reports as drift (patched-to-worktree).
+    /// Refused for a standing reason status reports as drift: a checkout of the follower builds against a worktree of
+    /// the source (patched-to-worktree), or a sum cannot be moved (pin-sha256, or the pin behind).
     #[serde(skip)]
     standing: bool,
 }
@@ -102,8 +102,13 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
             standing: false,
             pin,
         };
+        // a release this pin's sums could not be read from is this pin's error alone
+        if let Some(e) = row.pin.sum_error() {
+            row.error = Some(e.to_string());
+            row.state = "error";
+        }
         // a pin another job moves is listed, never moved here: each pin has one mover
-        if ask.now && !row.pin.current() && row.pin.moved_by_bump() {
+        if ask.now && row.state == "behind" && row.pin.moved_by_bump() {
             // a follower built against a worktree of the source moves nothing until the override is out; one pin's
             // failure is its own: the others are still bumped, and every one is reported
             let clone = ask.root.join(graph.clone_path(&row.pin.follower));
@@ -122,7 +127,13 @@ pub fn run(ask: &Ask) -> Result<bool, String> {
                     row.standing = true;
                     Ok(Bumped::Refused { why: format!("built against a worktree: {how}") })
                 }
-                None => bump_unless_copied(ask, &graph, &row.pin, None),
+                None => {
+                    row.standing = row
+                        .pin
+                        .tool
+                        .is_some_and(|t| row.pin.sum_refusal(&graph.tools[t].tag_prefix).is_some());
+                    bump_unless_copied(ask, &graph, &row.pin, None)
+                }
             });
             match outcome.and_then(|o| retry_held(ask, &graph, &mut row, o)) {
                 Ok((outcome, retried)) => settle(ask, &graph, &mut row, outcome, retried, tried_on),
@@ -392,6 +403,13 @@ fn render(rows: &[Row], json: bool) -> String {
         if let Some(rev) = &r.pin.rev {
             put(k("pinned_rev"), rev.pinned_rev.as_deref().unwrap_or("none"));
             put(k("latest_rev"), &rev.latest_rev);
+        }
+        for (n, sum) in r.pin.sha256.iter().enumerate() {
+            let k = |f: &str| k(&format!("sha256.{}.{f}", n + 1));
+            put(k("at"), &sum.at);
+            put(k("of"), &sum.of);
+            put(k("pinned"), sum.pinned.as_deref().unwrap_or("none"));
+            put(k("latest"), sum.latest.as_deref().unwrap_or("none"));
         }
         put(k("state"), r.state);
         match &r.bump {

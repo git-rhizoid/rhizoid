@@ -2,14 +2,23 @@
 //! (the `auth-via-gh` decision). Everything it does is a read; `--fetch` only brings a clone's refs up to date.
 //! Git runs with `LC_ALL=C`, so what it says on stderr is what this reads it as.
 
-use rhizoid_core::graph::{Reference, Remote, RepoName};
+use rhizoid_core::graph::{Reference, Remote, RepoName, SumOf};
 use rhizoid_core::{
     Check, Finding, Graph, IntegrationReads, Level, RefRead, RepoError, Repos, Verdict, Worktree,
 };
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+
+/// Bytes as lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A release's assets, each with its digest, by repository and tag.
+type Assets = std::collections::BTreeMap<(RepoName, String), Vec<(String, String)>>;
 
 /// A file's text in each checkout of a repository, by repository and file.
 type CheckoutFiles = std::collections::BTreeMap<(RepoName, String), Vec<(String, String)>>;
@@ -23,6 +32,8 @@ pub struct GitRepos<'a> {
     /// Each follower's checkouts' uncommitted files (its Cargo config, its Cargo.lock), each read once a run:
     /// status asks per tool edge.
     checkout_files: RefCell<CheckoutFiles>,
+    /// Each release's assets asked of GitHub, each once a run.
+    assets: RefCell<Assets>,
 }
 
 impl<'a> GitRepos<'a> {
@@ -34,7 +45,21 @@ impl<'a> GitRepos<'a> {
             fetched: RefCell::default(),
             moved: RefCell::default(),
             checkout_files: RefCell::default(),
+            assets: RefCell::default(),
         }
+    }
+
+    /// The assets of the release `tag` of `repo` on GitHub, none when it has no such release.
+    fn assets_of(&self, repo: &RepoName, tag: &str) -> Result<Vec<(String, String)>, RepoError> {
+        let key = (repo.clone(), tag.to_string());
+        if let Some(asked) = self.assets.borrow().get(&key) {
+            return Ok(asked.clone());
+        }
+        let assets = crate::gh_cli::GhCli
+            .release_assets(repo.as_str(), tag)
+            .map_err(|e| RepoError::Failed(format!("{repo}: {e}")))?;
+        self.assets.borrow_mut().insert(key, assets.clone());
+        Ok(assets)
     }
 
     /// The text of `file` in each checkout of `repo` (its clone and the clone's worktrees) that has it as a readable
@@ -231,6 +256,45 @@ impl Repos for GitRepos<'_> {
             return Err(RepoError::NoRev { repo: repo.to_string(), rev: tag.to_string() });
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn release_sha256(
+        &self,
+        repo: &RepoName,
+        tag: &str,
+        of: &SumOf,
+    ) -> Result<Option<String>, RepoError> {
+        let dir = self.clone_dir(repo)?;
+        // the tag is partly the follower's text (its pinned version): only the source's own tags are asked about
+        if !self.tags(repo)?.iter().any(|t| t == tag) {
+            return Ok(None);
+        }
+        match of {
+            SumOf::Path(path) => {
+                // a tag's files never arrive later: a path that is no regular file there is the edge's error, and a
+                // symlink's blob is its target's name, not what a follower would hash
+                let rev = format!("refs/tags/{tag}");
+                let entry = git(&dir, &["ls-tree", "--full-tree", &rev, "--", path])?;
+                if !String::from_utf8_lossy(&entry.stdout).starts_with("100") {
+                    return Err(RepoError::Failed(format!(
+                        "{repo}: {path} is no regular file at {tag}"
+                    )));
+                }
+                let out = git(&dir, &["cat-file", "blob", &format!("{rev}:{path}")])?;
+                if !out.status.success() {
+                    return Err(RepoError::Failed(format!("{repo}: {}", stderr(&out))));
+                }
+                Ok(Some(hex(&Sha256::digest(&out.stdout))))
+            }
+            SumOf::Asset(name) => Ok(self
+                .assets_of(repo, tag)?
+                .iter()
+                .find(|(asset, _)| asset == name)
+                .and_then(|(_, digest)| digest.strip_prefix("sha256:"))
+                // what is written into a pin file is a sha256 and nothing else
+                .filter(|d| d.len() == 64 && d.bytes().all(|b| b"0123456789abcdef".contains(&b)))
+                .map(str::to_string)),
+        }
     }
 
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError> {

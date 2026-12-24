@@ -422,7 +422,7 @@ pub struct Layer {
 }
 
 /// Where a tool's pinned version is written in the follower.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinRead {
     /// A dotted key of a TOML file (`tools.lpoco`).
     Key(Vec<String>),
@@ -443,6 +443,107 @@ pub struct Listing {
     pub repo: RepoName,
     /// The file, one repository name per line.
     pub file: String,
+}
+
+/// One entry of a `[[tool]]` edge's `sha256` as it is written: where the pin file holds it (`key` or `line`), and
+/// what of the release it is the sha256 of (`asset` or `path`).
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = one_place_one_origin)]
+struct RawChecksum {
+    /// A dotted key of the pin file (TOML) that holds the sum.
+    key: Option<String>,
+    /// The whole line of the pin file that holds it, with one `{sha256}` where it is.
+    line: Option<String>,
+    /// The name of the release's asset.
+    asset: Option<String>,
+    /// A file of the source, as the release's tag holds it.
+    path: Option<String>,
+}
+
+/// A sum is written in one place and is of one thing.
+fn one_place_one_origin(schema: &mut schemars::Schema) {
+    schema.insert(
+        "allOf".to_string(),
+        serde_json::json!([
+            { "oneOf": [{ "required": ["key"] }, { "required": ["line"] }] },
+            { "oneOf": [{ "required": ["asset"] }, { "required": ["path"] }] },
+        ]),
+    );
+}
+
+/// What a release's sha256 is of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SumOf {
+    /// A release asset of this name.
+    Asset(String),
+    /// The file at this path of the source, at the release's tag.
+    Path(String),
+}
+
+impl fmt::Display for SumOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SumOf::Asset(name) => write!(f, "asset {name}"),
+            SumOf::Path(path) => write!(f, "path {path}"),
+        }
+    }
+}
+
+/// A sha256 a tool pin holds beside its version, moved with it in one commit.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checksum {
+    /// Where the pin file holds it: a key, or a line with the sum where a version would stand.
+    pub read: PinRead,
+    /// What of the release it is the sha256 of.
+    pub of: SumOf,
+}
+
+impl Checksum {
+    /// The place as the graph writes it: the dotted key, or the line with `{sha256}`.
+    pub fn at(&self) -> String {
+        match &self.read {
+            PinRead::Key(path) => path.join("."),
+            PinRead::Line { before, after } => format!("{before}{{sha256}}{after}"),
+        }
+    }
+}
+
+impl TryFrom<RawChecksum> for Checksum {
+    type Error = String;
+    fn try_from(r: RawChecksum) -> Result<Checksum, String> {
+        let read = match (r.key, r.line) {
+            (Some(k), None) => PinRead::Key(key_path(&k).map_err(|e| format!("sha256: {e}"))?),
+            (None, Some(l)) => match l.split_once("{sha256}") {
+                Some((before, after)) if !after.contains("{sha256}") && !l.contains('\n') => {
+                    PinRead::Line { before: before.to_string(), after: after.to_string() }
+                }
+                _ => {
+                    return Err(format!(
+                        "sha256: `line` is one line with one {{sha256}} in it, not {l:?}"
+                    ))
+                }
+            },
+            _ => return Err("sha256: give exactly one of `key` and `line`".to_string()),
+        };
+        let of = match (r.asset, r.path) {
+            (Some(a), None) => {
+                if a.is_empty() || a.contains(|c: char| c == '/' || c.is_whitespace()) {
+                    return Err(format!("sha256: {a:?} is not an asset's name"));
+                }
+                SumOf::Asset(a)
+            }
+            (None, Some(p)) => {
+                let climbs = p.starts_with('/') || p.split('/').any(|s| s == "..");
+                if p.is_empty() || climbs {
+                    return Err(format!("sha256: path {p:?} is a file of the source, no `..`"));
+                }
+                SumOf::Path(p)
+            }
+            _ => return Err("sha256: give exactly one of `asset` and `path`".to_string()),
+        };
+        Ok(Checksum { read, of })
+    }
 }
 
 /// One entry of a `[[tool]]` edge's `copies` as it is written.
@@ -530,6 +631,8 @@ struct RawTool {
     moved_by: String,
     #[serde(default)]
     copies: Vec<RawCopy>,
+    #[serde(default)]
+    sha256: Vec<RawChecksum>,
     followers: Vec<RepoName>,
 }
 
@@ -557,6 +660,9 @@ pub struct Tool {
     /// Other lines of the follower that name the release the pin does (a data file's `#:schema` line): `status`
     /// reads them all, and `bump` moves them with the pin in one commit.
     pub copies: Vec<DeclaredCopy>,
+    /// The sha256 sums the pin file holds beside the version (a release asset's, a source file's): `status` compares
+    /// each with the pinned release's, and `bump` moves them with the version in one commit.
+    pub sha256: Vec<Checksum>,
     /// A command a bump must pass before it is committed (argv, run in the follower's worktree): an attended pin's check.
     pub gate: Option<Vec<String>>,
     /// Files the gate may change, committed with the pin (a Cargo.lock that `cargo check` rewrites for a new tag).
@@ -643,6 +749,8 @@ impl TryFrom<RawTool> for Tool {
             .into_iter()
             .map(|c| DeclaredCopy::try_from(c).map_err(|e| format!("tool {}: {e}", r.name)))
             .collect::<Result<Vec<_>, _>>()?;
+        let sha256 = checksums(r.sha256, &read, rev_key.as_deref())
+            .map_err(|e| format!("tool {}: {e}", r.name))?;
         Ok(Tool {
             name: r.name,
             source: r.source,
@@ -652,6 +760,7 @@ impl TryFrom<RawTool> for Tool {
             value,
             rev_key,
             copies,
+            sha256,
             tag_suffix: r.tag_suffix,
             gate: r.gate,
             also: r.also,
@@ -660,6 +769,26 @@ impl TryFrom<RawTool> for Tool {
             followers: r.followers,
         })
     }
+}
+
+/// An edge's `sha256`, each sum in a place of its own, none the version's or the commit's.
+fn checksums(
+    raw: Vec<RawChecksum>,
+    version: &PinRead,
+    rev_key: Option<&[String]>,
+) -> Result<Vec<Checksum>, String> {
+    let mut sums: Vec<Checksum> = Vec::new();
+    for sum in raw {
+        let sum = Checksum::try_from(sum)?;
+        let taken = sum.read == *version
+            || rev_key.is_some_and(|k| matches!(&sum.read, PinRead::Key(p) if p == k))
+            || sums.iter().any(|s| s.read == sum.read);
+        if taken {
+            return Err(format!("sha256: {} is another value's place", sum.at()));
+        }
+        sums.push(sum);
+    }
+    Ok(sums)
 }
 
 /// A TOML dotted key's parts: `a.b.c`, a part in quotes kept whole (`patch."https://github.com/o/r".pkg.tag`).

@@ -31,6 +31,26 @@ impl GhCli {
             Err(PortError(format!("gh {}: {err}", args.join(" "))))
         }
     }
+
+    /// The assets of `repo`'s release `tag`, each with the digest GitHub computed of the bytes it holds
+    /// (`sha256:HEX`, empty when it gives none); none when GitHub has no such release (HTTP 404).
+    pub fn release_assets(
+        &self,
+        repo: &str,
+        tag: &str,
+    ) -> Result<Vec<(String, String)>, PortError> {
+        let path = format!("repos/{repo}/releases/tags/{tag}");
+        let (ok, out, err) = self.gh(&["api", &path, "--jq", ".assets[]|[.name,.digest]|@tsv"])?;
+        if !ok && !err.contains("HTTP 404") {
+            return Err(PortError(format!("gh api {path}: {err}")));
+        }
+        Ok(out
+            .lines()
+            .filter(|_| ok)
+            .filter_map(|l| l.split_once('\t'))
+            .map(|(name, digest)| (name.to_string(), digest.to_string()))
+            .collect())
+    }
 }
 
 impl GitHubPort for GhCli {

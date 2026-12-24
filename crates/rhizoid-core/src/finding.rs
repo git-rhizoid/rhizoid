@@ -57,6 +57,8 @@ pub enum Check {
     ToolListed,
     /// A tool pin's tag name is written in one place: its pin file (and the files committed with it).
     PinCopies,
+    /// The sha256 sums beside a tool pin's version are the pinned release's.
+    PinSha256,
     /// A checkout's Cargo.lock takes a tool pin's packages from their source, not from a worktree's folder that an
     /// override, since taken out, wrote into it.
     ToolLock,
@@ -94,6 +96,7 @@ impl Check {
             Check::ToolPin => "tool-pin",
             Check::ToolListed => "tool-listed",
             Check::PinCopies => "pin-copies",
+            Check::PinSha256 => "pin-sha256",
             Check::ToolLock => "tool-lock",
             Check::ForkTrack => "fork-track",
             Check::NameScheme => "name-scheme",

@@ -17,6 +17,7 @@ rhizoid-core = { path = "../rhizoid-core" }
 argenv-resolve = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]

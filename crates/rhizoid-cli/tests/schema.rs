@@ -86,6 +86,45 @@ fn the_graph_schema_refuses_what_the_graph_types_refuse() {
 }
 
 #[test]
+fn a_checksum_names_one_place_and_one_origin() {
+    let edge = |sums: &str| tool(&format!("key = \"a.b\"\nsha256 = [{sums}]\n"));
+    let refused = [
+        ("no place", "{ asset = \"x\" }"),
+        ("two places", "{ key = \"a.c\", line = \"{sha256}\", asset = \"x\" }"),
+        ("no origin", "{ key = \"a.c\" }"),
+        ("two origins", "{ key = \"a.c\", asset = \"x\", path = \"y\" }"),
+        ("a key the types do not know", "{ key = \"a.c\", asset = \"x\", url = \"y\" }"),
+    ];
+    for (what, sums) in refused {
+        let text = edge(sums);
+        assert!(Graph::parse(&text).is_err(), "{what}: rhizoid refuses it");
+        assert!(!errors(GRAPH, &text).is_empty(), "{what}: the schema refuses it too\n{text}");
+    }
+    for sums in
+        ["{ key = \"a.c\", asset = \"x\" }", "{ line = \"S={sha256}\", path = \"d/y.toml\" }"]
+    {
+        let text = edge(sums);
+        if let Err(e) = Graph::parse(&text) {
+            panic!("{e}\n{text}");
+        }
+        assert_eq!(errors(GRAPH, &text), Vec::<String>::new(), "{text}");
+    }
+    // what only rhizoid refuses
+    for (what, sums) in [
+        ("a line without {sha256}", "{ line = \"S=\", asset = \"x\" }"),
+        ("an asset with a slash", "{ key = \"a.c\", asset = \"d/x\" }"),
+        ("a path out of the source", "{ key = \"a.c\", path = \"../x\" }"),
+        ("the version's own key", "{ key = \"a.b\", asset = \"x\" }"),
+        (
+            "a place named twice",
+            "{ key = \"a.c\", asset = \"x\" }, { key = \"a.c\", asset = \"y\" }",
+        ),
+    ] {
+        assert!(Graph::parse(&edge(sums)).is_err(), "{what}");
+    }
+}
+
+#[test]
 fn the_lists_schema_takes_device_as_files_written_before_do_and_never_both() {
     let before = "device = \"walleye\"\n[lists.a]\nbase = \"v1\"\n\
                   [[lists.a.entries]]\nbranch = \"topic/x\"\nfor = \"x\"\nstate = \"trying\"\n";

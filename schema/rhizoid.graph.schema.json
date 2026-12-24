@@ -380,6 +380,71 @@
         "table"
       ]
     },
+    "RawChecksum": {
+      "description": "One entry of a `[[tool]]` edge's `sha256` as it is written: where the pin file holds it (`key` or `line`), and\nwhat of the release it is the sha256 of (`asset` or `path`).",
+      "type": "object",
+      "properties": {
+        "asset": {
+          "description": "The name of the release's asset.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "A dotted key of the pin file (TOML) that holds the sum.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "description": "The whole line of the pin file that holds it, with one `{sha256}` where it is.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "A file of the source, as the release's tag holds it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "required": [
+                "key"
+              ]
+            },
+            {
+              "required": [
+                "line"
+              ]
+            }
+          ]
+        },
+        {
+          "oneOf": [
+            {
+              "required": [
+                "asset"
+              ]
+            },
+            {
+              "required": [
+                "path"
+              ]
+            }
+          ]
+        }
+      ]
+    },
     "RawCopy": {
       "description": "One entry of a `[[tool]]` edge's `copies` as it is written.",
       "type": "object",
@@ -641,6 +706,12 @@
             "string",
             "null"
           ]
+        },
+        "sha256": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/RawChecksum"
+          }
         },
         "source": {
           "$ref": "#/definitions/RepoName"

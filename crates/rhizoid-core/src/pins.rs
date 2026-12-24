@@ -14,15 +14,15 @@ fn at_path<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Valu
     v
 }
 
-fn parse_pin_file(tool: &Tool, follower: &RepoName, text: &str) -> Result<toml::Table, RepoError> {
+fn parse_pin_file(file: &str, follower: &RepoName, text: &str) -> Result<toml::Table, RepoError> {
     text.parse::<toml::Table>()
-        .map_err(|e| RepoError::Failed(format!("{follower}: {} is not valid TOML: {e}", tool.pin)))
+        .map_err(|e| RepoError::Failed(format!("{follower}: {file} is not valid TOML: {e}")))
 }
 
 /// The commit a pin file names for `tool` at its `rev_key`; `None` when the edge has none or the file names none.
 pub fn read_rev(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<String>, RepoError> {
     let Some(path) = &tool.rev_key else { return Ok(None) };
-    let table = parse_pin_file(tool, follower, text)?;
+    let table = parse_pin_file(&tool.pin, follower, text)?;
     match at_path(&table, path) {
         None => Ok(None),
         Some(toml::Value::String(s)) => Ok(Some(s.clone())),
@@ -37,27 +37,37 @@ pub fn read_rev(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<S
 /// The version a pin file names for `tool`: its key's value (the `value` template stripped) or its line's;
 /// `None` when the file names none.
 pub fn read_pin(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<String>, RepoError> {
-    match &tool.read {
+    read_value(&tool.read, &tool.value, &tool.pin, follower, text)
+}
+
+/// The value the file `file` holds where `read` says, `template`'s two texts stripped from a key's; `None` when it
+/// holds none.
+fn read_value(
+    read: &PinRead,
+    template: &(String, String),
+    file: &str,
+    follower: &RepoName,
+    text: &str,
+) -> Result<Option<String>, RepoError> {
+    match read {
         PinRead::Key(path) => {
-            let table = parse_pin_file(tool, follower, text)?;
+            let table = parse_pin_file(file, follower, text)?;
             match at_path(&table, path) {
                 None => Ok(None),
                 Some(toml::Value::String(s)) => {
-                    let (before, after) = &tool.value;
+                    let (before, after) = template;
                     s.strip_prefix(before.as_str())
                         .and_then(|rest| rest.strip_suffix(after.as_str()))
-                        .map(|version| Some(version.to_string()))
+                        .map(|value| Some(value.to_string()))
                         .ok_or_else(|| {
                             RepoError::Failed(format!(
-                                "{follower}: {}: `{}` is {s:?}, not {before}VERSION{after}",
-                                tool.pin,
+                                "{follower}: {file}: `{}` is {s:?}, not {before}VERSION{after}",
                                 path.join(".")
                             ))
                         })
                 }
                 Some(_) => Err(RepoError::Failed(format!(
-                    "{follower}: {}: `{}` is not a string",
-                    tool.pin,
+                    "{follower}: {file}: `{}` is not a string",
                     path.join(".")
                 ))),
             }
@@ -72,41 +82,46 @@ pub fn read_pin(tool: &Tool, follower: &RepoName, text: &str) -> Result<Option<S
 /// The pin file's text with `tool`'s version moved from `old` to `new`: only the pinned value changes, the rest
 /// of the file as it was, and the edit is read back before it is given.
 pub fn edit_pin(tool: &Tool, text: &str, old: &str, new: &str) -> Result<String, String> {
+    move_value(&tool.read, &tool.value, &tool.pin, text, old, new)
+}
+
+/// [`edit_pin`] for any value of the pin file `file`.
+fn move_value(
+    read: &PinRead,
+    template: &(String, String),
+    file: &str,
+    text: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, String> {
     let follower = RepoName::try_from("pin/edit".to_string()).expect("a placeholder name");
-    let (from, to) = match &tool.read {
-        PinRead::Key(_) => {
-            let (before, after) = &tool.value;
-            (format!("{before}{old}{after}"), format!("{before}{new}{after}"))
-        }
-        PinRead::Line { before, after } => {
-            (format!("{before}{old}{after}"), format!("{before}{new}{after}"))
-        }
+    let (before, after) = match read {
+        PinRead::Key(_) => (&template.0, &template.1),
+        PinRead::Line { before, after } => (before, after),
     };
-    let edited = match &tool.read {
-        PinRead::Key(_) => replace_quoted(&tool.pin, text, &from, &to)?,
+    let (from, to) = (format!("{before}{old}{after}"), format!("{before}{new}{after}"));
+    let edited = match read {
+        PinRead::Key(_) => replace_quoted(file, text, &from, &to)?,
         PinRead::Line { .. } => {
             let hits: Vec<usize> =
                 text.lines().enumerate().filter(|(_, l)| *l == from).map(|(i, _)| i).collect();
             let [at] = hits.as_slice() else {
                 return Err(format!(
-                    "{} has the line {from:?} {} times, not once: move it by hand",
-                    tool.pin,
+                    "{file} has the line {from:?} {} times, not once: move it by hand",
                     hits.len()
                 ));
             };
             replace_line(text, *at, |_| to.clone())
         }
     };
-    let read_back = matches!(read_pin(tool, &follower, &edited), Ok(Some(v)) if v == new);
-    let alone = match &tool.read {
+    let read_back =
+        matches!(read_value(read, template, file, &follower, &edited), Ok(Some(v)) if v == new);
+    let alone = match read {
         PinRead::Key(path) => only_the_key_moved(path, text, &edited, &to),
         PinRead::Line { .. } => true,
     };
     if !read_back || !alone {
-        return Err(format!(
-            "{}: the edit did not read back as {new} alone: move it by hand",
-            tool.pin
-        ));
+        return Err(format!("{file}: the edit did not read back as {new} alone: move it by hand"));
     }
     Ok(edited)
 }
@@ -206,6 +221,115 @@ pub enum Kind {
     Slice,
 }
 
+/// One sha256 of a tool pin: what the file holds, and what the pinned and the newest release give.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SumPin {
+    /// Where the pin file holds it: the dotted key, or the line with `{sha256}`.
+    pub at: String,
+    /// What it is the sum of: `asset NAME` or `path PATH`.
+    pub of: String,
+    /// The sum the file holds (`None`: it names none).
+    pub pinned: Option<String>,
+    /// The pinned release's (`None`: it gives none, it could not be read, or the file names no version).
+    pub of_pinned: Option<String>,
+    /// The newest release's (`None`: it gives none, or it could not be read).
+    pub latest: Option<String>,
+    /// Why the pinned release's could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of_pinned_error: Option<String>,
+    /// Why the newest release's could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_error: Option<String>,
+    /// For a sum read by line: how many lines of the file have its shape.
+    #[serde(skip)]
+    lines: usize,
+    /// The edge's own, to edit by.
+    #[serde(skip)]
+    read: Option<PinRead>,
+}
+
+impl SumPin {
+    /// Each sum `tool`'s edge names, read from the pin file's `text` and from the releases `pinned` and `latest`.
+    /// A release that cannot be asked is that sum's error, not the run's.
+    pub fn read(
+        tool: &Tool,
+        follower: &RepoName,
+        text: &str,
+        pinned: Option<&str>,
+        latest: &str,
+        repos: &dyn crate::Repos,
+    ) -> Result<Vec<SumPin>, RepoError> {
+        tool.sha256
+            .iter()
+            .map(|sum| {
+                let ask = |version: &str| {
+                    let tag = format!("{}{version}", tool.tag_prefix);
+                    match repos.release_sha256(&tool.source, &tag, &sum.of) {
+                        Ok(found) => (found, None),
+                        Err(e) => (None, Some(e.to_string())),
+                    }
+                };
+                let (latest_of, latest_error) = ask(latest);
+                // one release is asked once: two answers could disagree, and a pinned one that failed would hide a
+                // wrong sum from the refusal that keeps it
+                let (of_pinned, of_pinned_error) = match pinned {
+                    Some(p) if p == latest => (latest_of.clone(), latest_error.clone()),
+                    Some(p) => ask(p),
+                    None => (None, None),
+                };
+                let latest = latest_of;
+                let lines = match &sum.read {
+                    PinRead::Key(_) => 0,
+                    PinRead::Line { before, after } => text
+                        .lines()
+                        .filter(|l| {
+                            l.strip_prefix(before.as_str())
+                                .is_some_and(|rest| rest.ends_with(after.as_str()))
+                        })
+                        .count(),
+                };
+                Ok(SumPin {
+                    at: sum.at(),
+                    of: sum.of.to_string(),
+                    pinned: read_value(&sum.read, &Default::default(), &tool.pin, follower, text)?,
+                    of_pinned,
+                    latest,
+                    of_pinned_error,
+                    latest_error,
+                    lines,
+                    read: Some(sum.read.clone()),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the file holds the newest release's, in one place.
+    pub fn current(&self) -> bool {
+        self.lines <= 1 && self.pinned.is_some() && self.pinned == self.latest
+    }
+
+    /// Why the file's sum is not the pinned release's `tag`, if it is not. Not for a release that could not be read
+    /// ([`SumPin::of_pinned_error`]).
+    pub fn by_hand(&self, tag: &str) -> Option<String> {
+        if self.lines > 1 {
+            return Some(format!("{} lines {}, not one", self.lines, self.at));
+        }
+        match (&self.pinned, &self.of_pinned) {
+            (None, _) => Some(format!("names no `{}`", self.at)),
+            (_, None) if self.of_pinned_error.is_some() => None,
+            (_, None) => Some(format!("{tag} gives no sha256 for {}", self.of)),
+            (Some(here), Some(there)) if here != there => Some(format!(
+                "`{}` is {}, not {tag}'s {} of {}",
+                self.at,
+                short(here),
+                short(there),
+                self.of
+            )),
+            _ => None,
+        }
+    }
+}
+
 /// One pin of the graph: who pins what, where, at which release, and the newest.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Pin {
@@ -225,6 +349,10 @@ pub struct Pin {
     /// peels to. The pin is current only when both the release and the commit are.
     #[serde(flatten)]
     pub rev: Option<RevPin>,
+    /// For a tool whose edge names `sha256`: each sum beside its version. The pin is current only when every one is
+    /// the newest release's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sha256: Vec<SumPin>,
     /// The one job that moves it, as its edge names it.
     pub moved_by: String,
     /// For a tool pin: each other place (`FILE:LINE`) its tag name is written, outside its pin file, its `also`
@@ -282,6 +410,43 @@ impl Pin {
         self.pinned.as_deref() == Some(self.latest.as_str())
             && self.rev.as_ref().map_or(true, RevPin::current)
             && self.declared.iter().all(|d| d.names(&self.latest))
+            && self.sha256.iter().all(SumPin::current)
+    }
+
+    /// Why bump cannot move its sums, if it cannot: the newest release gives none (yet), the file names none or
+    /// names one twice, or the version is the newest and a sum is not that release's - a hand's change, or the
+    /// release's file changed under it, never written over. `tag_prefix` is the edge's.
+    pub fn sum_refusal(&self, tag_prefix: &str) -> Option<String> {
+        let version_current = self.pinned.as_deref() == Some(self.latest.as_str());
+        let latest = format!("{tag_prefix}{}", self.latest);
+        self.sha256.iter().find_map(|s| {
+            if s.lines > 1 {
+                Some(format!(
+                    "{} has {} lines {}, not one: keep one by hand",
+                    self.file, s.lines, s.at
+                ))
+            } else if s.latest.is_none() {
+                Some(format!(
+                    "{latest} gives no sha256 for {}: not attached yet, or the release has none by that name",
+                    s.of
+                ))
+            } else if s.pinned.is_none() {
+                Some(format!("{} names no `{}`: write it there once by hand", self.file, s.at))
+            } else if version_current && !s.current() {
+                // refused whether or not there are words for it: a wrong sum at this version is never written over
+                let why = s.by_hand(&latest).unwrap_or_else(|| format!("`{}` was not checked", s.at));
+                Some(format!(
+                    "{why}: changed by hand, or the release's file changed - look, and write it by hand"
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Why the newest release's sums could not be read, if one could not: this pin's error, no other's.
+    pub fn sum_error(&self) -> Option<&str> {
+        self.sha256.iter().find_map(|s| s.latest_error.as_deref())
     }
 
     /// Whether `rhizoid bump` is the one that moves it.
@@ -525,7 +690,9 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 None => Vec::new(),
             };
             let rev = RevPin::read(t, f, &text, &newest, repos)?;
+            let sha256 = SumPin::read(t, f, &text, pinned.as_deref(), &newest, repos)?;
             pins.push(Pin {
+                sha256,
                 follower: f.clone(),
                 kind: Kind::Tool,
                 name: t.name.clone(),
@@ -559,6 +726,7 @@ pub fn plan(graph: &crate::Graph, repos: &dyn crate::Repos) -> Result<Vec<Pin>, 
                 copies: Vec::new(),
                 declared: Vec::new(),
                 rev: None,
+                sha256: Vec::new(),
                 tool: None,
                 slice: Some(i),
             });
@@ -636,6 +804,9 @@ pub fn bump(
     pin: &Pin,
     at: &BumpAt,
 ) -> Result<Bumped, crate::PortError> {
+    if let Some(why) = pin.sum_refusal(&tool.tag_prefix) {
+        return Ok(Bumped::Refused { why });
+    }
     let old = pin.pinned.clone().unwrap_or_default();
     // a pin whose version is current moves what is behind beside it alone - the commit, or the declared copies - on a
     // branch and under a title of its own: not the earlier bump's
@@ -687,7 +858,7 @@ pub fn bump(
             )),
             (Err(why), _) => Err(why),
         };
-        let edited = match edited {
+        let edited = match edited.and_then(|t| edit_sums(tool, pin, t)) {
             Ok(t) => t,
             Err(why) => return Ok(Bumped::Refused { why }),
         };
@@ -724,6 +895,46 @@ pub fn bump(
         committed(&mut files);
         commit_push_pr(git, cmd, at, worktree, &branch, &files, &message)
     })
+}
+
+/// The pin file's text with every sum that is behind moved to the newest release's.
+fn edit_sums(tool: &Tool, pin: &Pin, mut text: String) -> Result<String, String> {
+    for sum in pin.sha256.iter().filter(|s| !s.current()) {
+        let (Some(read), Some(old), Some(new)) = (&sum.read, &sum.pinned, &sum.latest) else {
+            return Err(format!("`{}` cannot be moved: move it by hand", sum.at));
+        };
+        text = match read {
+            PinRead::Key(path) => move_key(path, &tool.pin, &text, old, new)?,
+            line => move_value(line, &Default::default(), &tool.pin, &text, old, new)?,
+        };
+    }
+    Ok(text)
+}
+
+/// The text of the pin file `file` with the value at the key `path` moved from `old` to `new`, on whichever line that
+/// moves that key alone: two sums may be equal, so the value need not appear once.
+fn move_key(
+    path: &[String],
+    file: &str,
+    text: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, String> {
+    let quoted = [format!("\"{old}\""), format!("'{old}'")];
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| quoted.iter().any(|q| code_part(l).contains(q.as_str())))
+        .map(|(at, _)| {
+            replace_line(text, at, |l| {
+                l.replacen(&quoted[0], &format!("\"{new}\""), 1).replacen(
+                    &quoted[1],
+                    &format!("'{new}'"),
+                    1,
+                )
+            })
+        })
+        .find(|edited| only_the_key_moved(path, text, edited, new))
+        .ok_or_else(|| format!("{file}: no line holds `{}` alone: move it by hand", path.join(".")))
 }
 
 /// Each file of a declared copy that is behind, with its lines moved to the newest release: (file, new text). Or why

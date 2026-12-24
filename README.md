@@ -436,12 +436,42 @@ lines - in those files too - still refuses, as above.
 **Move every host to the release that reads `copies` before a graph uses it**: a graph's unknown fields are refused,
 so an older rhizoid cannot read the whole graph.
 
+A tool pinned with the sha256 of what it downloads names each sum as `sha256`, so the sums move with the version:
+
+```toml
+[[tool]]
+name = "osfact"
+source = "linux-phone-oco/lab-tools"
+tag_prefix = "osfact-v"
+pin = "device.toml"
+key = "procedures.surya-pack-root.osfact"
+sha256 = [
+  { key = "procedures.surya-pack-root.osfact_sha256", asset = "osfact-x86_64" },
+  { key = "procedures.surya-pack-root.distribution_sha256", path = "osfact/distributions/debian/distribution.toml" },
+]
+followers = ["linux-phone-oco/surya-lab"]
+```
+
+Each entry says where the pin file holds the sum, as `key` or as `line` (the whole line, with one `{sha256}`), and
+what it is the sum of, as `asset` (an asset of the source's GitHub release of that tag: the digest GitHub computed of
+the bytes it holds, asked with `gh api` - the release's own `.sha256` asset is not read) or `path` (a file of the
+source as the tag holds it, hashed from the clone). `bump now` moves the version and every sum in one commit; the pull
+request's checks and review are what trusts the new sums. `status` compares each with the **pinned** release's
+(`pin-sha256`): one that differs, is not named, or is on two lines of its shape is `moved-by-hand`; one that cannot be
+checked, or a newest release that gives none, is `behind`, saying why. `bump now` refuses, as a standing reason, a
+release that gives no sum (assets attached after the release: the next run moves it; a renamed asset shows in
+`status`), and a sum that is wrong for the newest version already pinned - a hand's change, or a file replaced under
+the release, is never written over. A release that cannot be asked (`gh` fails), or a `path` that is no regular file
+at the tag, is that pin's error: the other pins go on. So `status` and `bump` need `gh`, signed in, for an edge with
+an `asset`. The report has `pin.N.sha256.M.at`, `.of`, `.pinned` and `.latest`. As with `copies`: every host reads
+`sha256` before a graph uses it.
+
 Its report is `pin.N.follower`, `pin.N.kind` (`tool` or `slice`), `pin.N.name`, `pin.N.file`, `pin.N.pinned`,
 `pin.N.latest`, `pin.N.state` (`current`, `behind`, `bumped`, `branch-exists`, `held`, `gated-out`, `refused`), and as it goes
 `pin.N.branch`, `pin.N.pushed`, `pin.N.pr`, `pin.N.gate.exit` and `pin.N.gate.output` (all of it: the key repeated, one line each, in order), `pin.N.why`,
 `pin.N.moved_by` - or the same as JSON. With `now` it ends 0 when every pin it moves is current, held, bumped (and landed
-with `--land`), or refused only for a standing reason status already reports as drift (`pin-copies`, or a declared
-copy with no line to read): such a pin is
+with `--land`), or refused only for a standing reason status already reports as drift (`pin-copies`, a declared
+copy with no line to read, or a sum that cannot be moved): such a pin is
 still listed, `pin.N.state=refused` with `pin.N.why`, and status and patrol carry it - an hourly unit stays green for
 a known finding. It ends 1 when this run failed at something: a gate that said no (`gated-out`), any other refusal,
 a land, push or pull request that failed, a git or read error for one pin. 2 is "could not run". What installs a bumped pin on a machine (`lpoco-host follow` for

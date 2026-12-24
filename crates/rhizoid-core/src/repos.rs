@@ -75,6 +75,15 @@ pub trait Repos {
     /// The commit `tag` of the clone of `repo` peels to (an annotated tag's object is not it).
     fn tag_commit(&self, repo: &RepoName, tag: &str) -> Result<String, RepoError>;
 
+    /// The sha256, in lowercase hex, of `of` at the release `tag` of `repo`: the digest its host computed of an
+    /// asset, or the file's at the tag; `None` when there is no such tag, release, asset or file.
+    fn release_sha256(
+        &self,
+        repo: &RepoName,
+        tag: &str,
+        of: &crate::graph::SumOf,
+    ) -> Result<Option<String>, RepoError>;
+
     /// The commit a remote's branch (its HEAD when none) points at.
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError>;
 

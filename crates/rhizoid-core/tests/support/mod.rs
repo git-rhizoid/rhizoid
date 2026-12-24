@@ -142,6 +142,14 @@ impl Repos for World {
             .cloned()
             .ok_or_else(|| RepoError::NoRev { repo: repo.to_string(), rev: tag.to_string() })
     }
+    fn release_sha256(
+        &self,
+        _: &RepoName,
+        _: &str,
+        _: &rhizoid_core::graph::SumOf,
+    ) -> Result<Option<String>, RepoError> {
+        Ok(None)
+    }
     fn head(&self, remote: &Remote, branch: Option<&str>) -> Result<String, RepoError> {
         self.heads
             .get(&(remote.url(), branch.map(Into::into)))

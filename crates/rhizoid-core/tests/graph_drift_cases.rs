@@ -279,6 +279,14 @@ fn a_clone_that_is_missing_stops_the_report() {
         fn tag_commit(&self, r: &rhizoid_core::RepoName, _: &str) -> Result<String, RepoError> {
             Err(RepoError::NoClone(r.to_string()))
         }
+        fn release_sha256(
+            &self,
+            r: &rhizoid_core::RepoName,
+            _: &str,
+            _: &rhizoid_core::graph::SumOf,
+        ) -> Result<Option<String>, RepoError> {
+            Err(RepoError::NoClone(r.to_string()))
+        }
         fn head(
             &self,
             _: &rhizoid_core::graph::Remote,

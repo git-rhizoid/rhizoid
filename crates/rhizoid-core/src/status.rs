@@ -616,6 +616,11 @@ impl Cx<'_> {
             })
             .collect();
         let mut one_place = None;
+        let mut sums = None;
+        if let Some(p) = pinned.as_deref().filter(|_| !t.sha256.is_empty()) {
+            let read = crate::pins::SumPin::read(t, follower, &text, Some(p), &latest, self.repos)?;
+            sums = Some(sum_finding(edge(Check::PinSha256), t, p, &latest, &read));
+        }
         if let Some(p) = &pinned {
             let tags = crate::pins::tags_held(t, p, &declared, &latest);
             let copies = crate::pins::copies(t, follower, &tags, &declared, self.repos, rev)?;
@@ -673,6 +678,7 @@ impl Cx<'_> {
             (None, None) => edge(Check::ToolPin)
                 .behind(format!("{} names no {} version; latest {latest}", t.pin, t.name)),
         });
+        out.extend(sums);
         out.extend(one_place);
         out.extend(stale_lock);
         if let Some(l) = &t.listed_in {
@@ -785,6 +791,37 @@ impl Cx<'_> {
         });
         Ok(())
     }
+}
+
+/// The sums beside a tool pin at `pinned` against that release's: moved by hand when one differs or is not named;
+/// behind when one could not be checked, or the newest release gives none, so bump waits.
+fn sum_finding(
+    edge: Edge<'_>,
+    t: &Tool,
+    pinned: &str,
+    latest: &str,
+    sums: &[crate::pins::SumPin],
+) -> Finding {
+    let (tag, newest) = (format!("{}{pinned}", t.tag_prefix), format!("{}{latest}", t.tag_prefix));
+    let wrong: Vec<String> = sums.iter().filter_map(|s| s.by_hand(&tag)).collect();
+    if !wrong.is_empty() {
+        return edge.by_hand(format!("{}: {}", t.pin, wrong.join("; ")));
+    }
+    let waits: Vec<String> = sums
+        .iter()
+        .filter_map(|s| match (&s.of_pinned_error, &s.latest_error, &s.latest) {
+            (Some(e), ..) | (None, Some(e), _) => Some(format!("`{}` not checked: {e}", s.at)),
+            (None, None, None) if pinned != latest => {
+                Some(format!("{newest} gives no sha256 for {}: bump waits", s.of))
+            }
+            _ => None,
+        })
+        .collect();
+    if !waits.is_empty() {
+        return edge.behind(format!("{}: {}", t.pin, waits.join("; ")));
+    }
+    let at: Vec<&str> = sums.iter().map(|s| s.at.as_str()).collect();
+    edge.current(format!("{} are {tag}'s", at.join(", ")))
 }
 
 /// A reference's local tag against the commit the graph records: current when it peels to it; behind when it is
