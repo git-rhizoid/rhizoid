@@ -424,7 +424,13 @@ changes or deletes (the list's, the `#! remove` ones and the pin) on a `Takes-ou
 (follow's 3) is `refused` - left for a hand, as update-pins leaves it; so is a release whose list (or `#! remove = FILE` line: follow
 deletes that file) names a path outside the follower, one whose pin file is not the graph's, and a gate that changed more than follow laid. The
 follower's own checkout is never touched, and the worktree always goes. The commit is the pin and the files the tool names in `also`: a gate that changes any other
-file is refused (`refused`, with why), and a bump commit is never signed. `--fetch` fetches each clone first, as status does - a tag `origin` moved is kept and said as a `finding.N` line after the pins (on stderr with `--json`, whose stdout stays the pins; the exit still says only how the pins stand) - and a
+file is refused (`refused`, with why), and a bump commit is never signed. A tool bump whose gate took entries out of
+a `Cargo.lock` among `also` names that lock on a `Takes-out: PATH` line only when the removals are the bump's own,
+read from the lock's `[[package]]` entries before and after: the pinned package from the old tag (the Cargo git
+dependency the pin's `key` is under, not the edge's `name`) at another version than the one bumped to, and what only
+it brought along; every staying entry as it was, but for a dependency that moved from the old pin to the new. Any
+other removal, one beside the bump's own included, gets no line, so `land`'s stale-tree guard refuses it as before;
+so does a pin that names no Cargo dependency taken by a git tag, and an `also` file that is no `Cargo.lock`. `--fetch` fetches each clone first, as status does - a tag `origin` moved is kept and said as a `finding.N` line after the pins (on stderr with `--json`, whose stdout stays the pins; the exit still says only how the pins stand) - and a
 branch already on `origin` counts as `branch-exists`. Every failed git call names the command and what git said, never an empty error. When the pull request command fails after the push, the branch
 stays, pushed, and `pin.N.pr_error` says why. `--land` pushes, opens the pull request and runs the graph's `[bump]`
 `land` command (argv, e.g. `land = ["land"]`) in the bump's worktree on its branch: `pin.N.landed=yes` when it

@@ -1663,3 +1663,199 @@ fn a_draft_whose_gate_now_passes_is_made_ready_and_loses_its_failure_words_befor
     assert!(log.contains("pr ready https://example.org/pr/rhizoid/bump/lpoco-attended"), "{log}");
     assert!(log.contains("pr edit https://example.org/pr/rhizoid/bump/lpoco-attended"), "{log}");
 }
+
+// A tool pin whose gate is a real cargo: it rewrites the follower's locks, and land's stale-tree guard reads the
+// `Takes-out: PATH` lines of the bump's commit. linux-phone-oco/surya-lab #829's shape: the follower pins `manifest`
+// by tag, and `attended`, which it also takes, names a release of `manifest` of its own.
+
+const PARTS_URL: &str = "https://github.com/acme/parts";
+
+struct Locked {
+    root: TestDir,
+    app: PathBuf,
+    graph: PathBuf,
+}
+
+impl Locked {
+    /// What a cargo sees here and in rhizoid's gate: a CARGO_HOME of this test's own, the parts' URL sent to the
+    /// folder that holds them.
+    fn cargo_env(root: &Path) -> Vec<(&'static str, String)> {
+        vec![
+            ("CARGO_HOME", root.join("cargo-home").display().to_string()),
+            ("CARGO_NET_GIT_FETCH_WITH_CLI", "true".to_string()),
+            ("GIT_CONFIG_COUNT", "1".to_string()),
+            ("GIT_CONFIG_KEY_0", format!("url.{}.insteadOf", root.join("acme/parts").display())),
+            ("GIT_CONFIG_VALUE_0", PARTS_URL.to_string()),
+        ]
+    }
+
+    /// The follower `acme/app`: `steps` pins manifest 0.1.0 and takes `attended`, which takes manifest
+    /// `attended_takes`; `day` takes `steps` by path, so its lock holds the same while its manifest never changes.
+    /// With `stale`, both locks also hold a part `steps` took once and no longer names, which the next cargo drops.
+    fn new(attended_takes: &str, stale: bool) -> Locked {
+        let root = tempdir();
+        let parts = root.join("acme/parts");
+        let package = |name: &str, version: &str, needs: &str| {
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2021\"\n\n\
+                 [dependencies]\n{needs}"
+            )
+        };
+        let part = |name: &str, tag: &str| {
+            format!("{name} = {{ git = \"{PARTS_URL}\", tag = \"{tag}\" }}\n")
+        };
+        repo(
+            &parts,
+            &[
+                (
+                    "manifest/Cargo.toml",
+                    &package("manifest", "0.1.0", "deep = { path = \"../deep\" }\n"),
+                ),
+                ("manifest/src/lib.rs", ""),
+                ("deep/Cargo.toml", &package("deep", "0.1.0", "")),
+                ("deep/src/lib.rs", ""),
+                ("stale/Cargo.toml", &package("stale", "1.0.0", "")),
+                ("stale/src/lib.rs", ""),
+            ],
+            &["manifest-v0.1.0", "stale-v1.0.0"],
+        );
+        repo(
+            &parts,
+            &[(
+                "manifest/Cargo.toml",
+                &package("manifest", "0.2.0", "deep = { path = \"../deep\" }\n"),
+            )],
+            &["manifest-v0.2.0"],
+        );
+        let takes = part("manifest", &format!("manifest-v{attended_takes}"));
+        repo(
+            &parts,
+            &[
+                ("attended/Cargo.toml", &package("attended", "0.1.0", &takes)),
+                ("attended/src/lib.rs", ""),
+            ],
+            &["attended-v0.1.0"],
+        );
+        let own = part("manifest", "manifest-v0.1.0") + &part("attended", "attended-v0.1.0");
+        let steps = package("steps", "0.1.0", &own) + "\n[workspace]\n";
+        let with_stale = package("steps", "0.1.0", &(own.clone() + &part("stale", "stale-v1.0.0")))
+            + "\n[workspace]\n";
+        let day = package("day", "0.1.0", "steps = { path = \"../steps\" }\n") + "\n[workspace]\n";
+        let seed = root.join("seed");
+        repo(
+            &seed,
+            &[
+                ("steps/Cargo.toml", if stale { &with_stale } else { &steps }),
+                ("steps/src/lib.rs", ""),
+                ("day/Cargo.toml", &day),
+                ("day/src/lib.rs", ""),
+            ],
+            &[],
+        );
+        for manifest in ["steps/Cargo.toml", "day/Cargo.toml"] {
+            let out = Command::new("cargo")
+                .args(["generate-lockfile", "--manifest-path"])
+                .arg(seed.join(manifest))
+                .envs(Self::cargo_env(&root))
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "cargo: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        repo(&seed, &[("steps/Cargo.toml", &steps)], &[]);
+        let bare = root.join("bare/app.git");
+        let ok = Command::new("git")
+            .args(["clone", "-q", "--bare"])
+            .arg(&seed)
+            .arg(&bare)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let app = root.join("acme/app");
+        let ok = Command::new("git").args(["clone", "-q"]).arg(&bare).arg(&app).status().unwrap();
+        assert!(ok.success());
+        let graph = root.join("graph.toml");
+        std::fs::write(
+            &graph,
+            r#"[[tool]]
+name = "manifest-library"
+source = "acme/parts"
+tag_prefix = "manifest-v"
+pin = "steps/Cargo.toml"
+key = "dependencies.manifest.tag"
+value = "manifest-v{version}"
+gate = ["sh", "-c", "for c in steps day; do cargo metadata --format-version 1 --manifest-path $c/Cargo.toml >/dev/null || exit 1; done"]
+also = ["steps/Cargo.lock", "day/Cargo.lock"]
+followers = ["acme/app"]
+"#,
+        )
+        .unwrap();
+        Locked { root, app, graph }
+    }
+
+    /// Bump it, and the `Takes-out:` lines of the commit that made.
+    fn bumped(&self) -> Vec<String> {
+        let out = Command::new(bin())
+            .args(["bump", "now", "--graph"])
+            .arg(&self.graph)
+            .arg("--root")
+            .arg(&self.root)
+            .env("AGENT_WORKTREES", self.root.join("worktrees"))
+            .envs(IDENTITY)
+            .envs(Self::cargo_env(&self.root))
+            .output()
+            .unwrap();
+        assert_eq!(value(&out, "pin.1.state").as_deref(), Some("bumped"), "{out:?}");
+        let files = git(&self.app, &["diff", "--name-only", "origin/main", LOCKED_BRANCH]);
+        assert_eq!(files, "day/Cargo.lock\nsteps/Cargo.lock\nsteps/Cargo.toml");
+        taken(&self.app, LOCKED_BRANCH)
+    }
+
+    /// The names the lock `path` holds on the branch `rev`, in its order.
+    fn locked(&self, rev: &str, path: &str) -> Vec<String> {
+        git(&self.app, &["show", &format!("{rev}:{path}")])
+            .lines()
+            .filter_map(|l| l.strip_prefix("name = "))
+            .map(|name| name.trim_matches('"').to_string())
+            .collect()
+    }
+}
+
+const LOCKED_BRANCH: &str = "rhizoid/bump/manifest-library-0.2.0";
+
+#[test]
+fn a_tool_bump_names_each_lock_its_gate_took_the_old_release_out_of() {
+    let w = Locked::new("0.2.0", false);
+    assert_eq!(w.bumped(), ["Takes-out: day/Cargo.lock", "Takes-out: steps/Cargo.lock"]);
+    // the old manifest and the deep only it brought are gone
+    assert_eq!(
+        w.locked("origin/main", "day/Cargo.lock"),
+        ["attended", "day", "deep", "deep", "manifest", "manifest", "steps"]
+    );
+    assert_eq!(
+        w.locked(LOCKED_BRANCH, "day/Cargo.lock"),
+        ["attended", "day", "deep", "manifest", "steps"]
+    );
+    assert_eq!(
+        git(&w.app, &["log", "-1", "--format=%s", LOCKED_BRANCH]),
+        "chore(deps): manifest-library 0.1.0 -> 0.2.0"
+    );
+}
+
+#[test]
+fn a_tool_bump_whose_gate_also_took_out_an_unrelated_part_names_nothing() {
+    let w = Locked::new("0.2.0", true);
+    assert_eq!(w.bumped(), Vec::<String>::new());
+    assert!(w.locked("origin/main", "day/Cargo.lock").contains(&"stale".to_string()));
+    assert!(!w.locked(LOCKED_BRANCH, "day/Cargo.lock").contains(&"stale".to_string()));
+}
+
+#[test]
+fn a_tool_bump_whose_gate_only_adds_to_a_lock_names_nothing() {
+    // attended takes manifest 0.1.0, so the lock keeps it beside the new one
+    let w = Locked::new("0.1.0", false);
+    assert_eq!(w.bumped(), Vec::<String>::new());
+    assert_eq!(
+        w.locked(LOCKED_BRANCH, "steps/Cargo.lock"),
+        ["attended", "deep", "deep", "manifest", "manifest", "steps"]
+    );
+}

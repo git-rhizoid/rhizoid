@@ -2,11 +2,12 @@
 //! key or line the graph names, and only the pinned value changed, proven by reading it back.
 
 use crate::graph::{PinRead, RepoName, Tool};
+use crate::lock_removals::{only_the_bumps, Moved};
 use crate::repos::RepoError;
 use std::collections::BTreeMap;
 
 /// The value at a dotted key of a TOML table.
-fn at_path<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
+pub(crate) fn at_path<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a toml::Value> {
     let mut v = table.get(&path[0]);
     for k in &path[1..] {
         v = v.and_then(|x| x.get(k));
@@ -873,8 +874,11 @@ pub fn bump(
         let committed = |files: &mut Vec<String>| {
             files.extend(tool.also.iter().filter(|f| worktree.join(f).exists()).cloned());
         };
+        // the branch, not yet committed to, is the base the worktree was cut from
+        let base = format!("refs/heads/{branch}");
         if let Some(out) = gated(cmd, tool.gate.as_deref(), worktree)? {
             committed(&mut files);
+            let message = with_lock_takes_out(git, &base, worktree, tool, pin, &files, &message)?;
             let failed = Failed { gate: tool.gate.as_deref().unwrap_or_default(), out };
             return draft_gated(git, cmd, at, worktree, &branch, &files, &message, failed);
         }
@@ -893,8 +897,57 @@ pub fn bump(
             });
         }
         committed(&mut files);
+        let message = with_lock_takes_out(git, &base, worktree, tool, pin, &files, &message)?;
         commit_push_pr(git, cmd, at, worktree, &branch, &files, &message)
     })
+}
+
+/// A tool bump's commit message: `subject`, and a `Takes-out: PATH` line for each Cargo.lock of `files` that lost
+/// entries since `base` to this bump alone ([`lock_removals`]). Any other removal is left unnamed, for `land`'s
+/// stale-tree guard to refuse; so is every other file.
+///
+/// [`lock_removals`]: crate::lock_removals
+fn with_lock_takes_out(
+    git: &impl crate::GitPort,
+    base: &str,
+    worktree: &std::path::Path,
+    tool: &Tool,
+    pin: &Pin,
+    files: &[String],
+    subject: &str,
+) -> Result<String, crate::PortError> {
+    let now = |file: &str| {
+        std::fs::read_to_string(worktree.join(file))
+            .map_err(|e| crate::PortError(format!("{file}: {e}")))
+    };
+    let was = |file: &str| {
+        Ok::<_, crate::PortError>(
+            git.show(base, file)?.map(|text| String::from_utf8_lossy(&text).into_owned()),
+        )
+    };
+    let Some(manifest) = was(&tool.pin)? else { return Ok(subject.to_string()) };
+    let after = now(&tool.pin)?;
+    let Some(moved) = Moved::read(&tool.read, &manifest, &after, &pin.latest) else {
+        return Ok(subject.to_string());
+    };
+    let mut taken = Vec::new();
+    for file in files.iter().filter(|f| std::path::Path::new(f).ends_with("Cargo.lock")) {
+        let Some(before) = was(file)? else { continue };
+        if only_the_bumps(&before, &now(file)?, &moved) {
+            taken.push(file.as_str());
+        }
+    }
+    Ok(takes_out(subject, &taken))
+}
+
+/// `subject`, and a `Takes-out: PATH` line for each of `files`: what `land`'s stale-tree guard reads as taken out on
+/// purpose.
+fn takes_out(subject: &str, files: &[&str]) -> String {
+    if files.is_empty() {
+        return subject.to_string();
+    }
+    let lines: String = files.iter().map(|f| format!("\nTakes-out: {f}")).collect();
+    format!("{subject}\n{lines}")
 }
 
 /// The pin file's text with every sum that is behind moved to the newest release's.
@@ -1075,21 +1128,20 @@ pub fn bump_slice(
 }
 
 /// The commit message of a slice bump: `subject`, and a `Takes-out: PATH` line for each file follow laid that `base`
-/// already had (so it is modified or deleted), as idealkb's update-pins.sh names them - what `land`'s stale-tree
-/// guard reads as taken out on purpose.
+/// already had (so it is modified or deleted), as idealkb's update-pins.sh names them.
 fn with_takes_out(
     git: &impl crate::GitPort,
     base: &str,
     subject: &str,
     laid: &[String],
 ) -> Result<String, crate::PortError> {
-    let mut lines = String::new();
+    let mut taken = Vec::new();
     for f in laid {
         if git.show(base, f)?.is_some() {
-            lines.push_str(&format!("\nTakes-out: {f}"));
+            taken.push(f.as_str());
         }
     }
-    Ok(if lines.is_empty() { subject.to_string() } else { format!("{subject}\n{lines}") })
+    Ok(takes_out(subject, &taken))
 }
 
 /// Run a change on a fresh branch of the follower's clone, from the graph's revision, in a worktree of its own:

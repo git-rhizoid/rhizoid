@@ -12,6 +12,7 @@ pub mod graph;
 pub mod held;
 pub mod integration;
 pub mod local_patch;
+pub mod lock_removals;
 pub mod module;
 pub mod pattern;
 pub mod pins;
